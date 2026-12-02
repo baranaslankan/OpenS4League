@@ -94,8 +94,9 @@ namespace OpenS4L.Server.Game
                 }
             }
 
-            // Stored effect groups (12002) become their plain effects; a group id crashes the client
-            var expanded = _gameDataService.ExpandEffects(effects);
+            // Stored effect groups (12002) become their plain effects (a group id crashes the client), and
+            // sets of an older shop data become the group's current ones
+            var expanded = _gameDataService.ItemEffects(effects);
             Effects = new PlayerItemEffectCollection(this, expanded);
             PurchaseDate = DateTimeOffset.FromUnixTimeSeconds(entity.PurchaseDate);
             _durability = entity.Durability;

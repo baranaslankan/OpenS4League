@@ -68,6 +68,73 @@ namespace OpenS4L.Server.Game.Services
             return result.Distinct().ToArray();
         }
 
+        public static string EffectSetKey(IEnumerable<uint> effects)
+        {
+            return string.Join(",", effects.Distinct().OrderBy(x => x));
+        }
+
+        /// <summary>
+        /// Makes the shop effect groups carry exactly the effects items get. The S8 client colours an item by
+        /// the grade (item_grade.x7) of the shop effect group whose effects equal the item's (same count, same
+        /// ids, any order: FUN_009a0360 -> FUN_010c6010, first match in key order); without a match it takes the
+        /// best grade of the single effects, e.g. 1299600007 (RARE, yellow) for a Force Pack of group 21001.
+        /// The shop data's members can be older than the EU shop's (_eu_new_shop_effect.xml), and they can hold
+        /// ids items drop (<see cref="ExpandEffects"/>), so a group gets the members of its PreviewEffect when the
+        /// EU shop has it, and its own members expanded the same way otherwise.
+        /// </summary>
+        internal void NormalizeShopEffects()
+        {
+            var legacy = new Dictionary<string, uint[]>();
+            foreach (var group in ShopEffects.Values)
+            {
+                var old = group.Effects.Select(x => x.Effect).Where(x => x != 0).ToArray();
+                var fixedEffects = EffectMatchMembers.ContainsKey(group.PreviewEffect)
+                    ? ExpandEffects(new[] { group.PreviewEffect })
+                    : ExpandEffects(old);
+                if (EffectSetKey(fixedEffects) == EffectSetKey(old))
+                    continue;
+
+                // An old set several groups had can't be told apart: such items keep it.
+                var expandedOld = ExpandEffects(old);
+                var oldKey = EffectSetKey(expandedOld);
+                if (expandedOld.Length > 0 && oldKey != EffectSetKey(fixedEffects))
+                    legacy[oldKey] = legacy.ContainsKey(oldKey) ? null : fixedEffects;
+
+                var ids = group.Effects.Select(x => x.Id).ToArray();
+                group.Effects = fixedEffects
+                    .Select((x, i) => new ShopEffect(i < ids.Length ? ids[i] : -(group.Id * 100 + i), x))
+                    .ToList();
+            }
+
+            // An old set that is also some group's fixed set is that group's, not a legacy one.
+            var current = ShopEffects.Values.Select(x => EffectSetKey(x.Effects.Select(e => e.Effect)))
+                .ToImmutableHashSet();
+            LegacyEffectSets = legacy.Where(x => x.Value != null && !current.Contains(x.Key))
+                .ToImmutableDictionary(x => x.Key, x => x.Value);
+
+            var shared = ShopEffects.Values.Where(x => x.Effects.Count > 0)
+                .GroupBy(x => EffectSetKey(x.Effects.Select(e => e.Effect)))
+                .Where(x => x.Select(g => g.PreviewEffect).Distinct().Count() > 1)
+                .ToList();
+            foreach (var set in shared)
+            {
+                _logger.Debug("Effect groups {Groups} share effects {Effects}: the client colours them as the first",
+                    string.Join(",", set.Select(x => x.PreviewEffect).Distinct().OrderBy(x => x)), set.Key);
+            }
+
+            _logger.Information("Effect groups normalized: {Legacy} old effect sets moved, {Shared} shared sets",
+                LegacyEffectSets.Count, shared.Count);
+        }
+
+        /// <summary>The effects a stored item carries: expanded, and moved off a set the shop data had before.</summary>
+        public uint[] ItemEffects(IEnumerable<uint> effects)
+        {
+            var expanded = ExpandEffects(effects);
+            return expanded.Length > 0 && LegacyEffectSets.TryGetValue(EffectSetKey(expanded), out var fixedEffects)
+                ? fixedEffects
+                : expanded;
+        }
+
         /// <summary>
         /// Whether the S8 client can apply an item effect id without corrupting its memory. In a room
         /// it sorts every equipped item's effects into per-type lists (FUN_00b76f40): the type is
@@ -129,8 +196,44 @@ namespace OpenS4L.Server.Game.Services
 
         // Shop data
         public ImmutableDictionary<ItemNumber, ShopItem> ShopItems { get; private set; }
-        public ImmutableDictionary<int, ShopEffectGroup> ShopEffects { get; private set; }
+        public ImmutableDictionary<int, ShopEffectGroup> ShopEffects { get; internal set; }
+
+        /// <summary>
+        /// Effect sets the shop data gave a group before <see cref="NormalizeShopEffects"/> fixed it, mapped to
+        /// the fixed members (key: <see cref="EffectSetKey"/>). Items bought before keep the old set in the
+        /// database and are moved to the fixed one when loaded.
+        /// </summary>
+        public ImmutableDictionary<string, uint[]> LegacyEffectSets { get; private set; } =
+            ImmutableDictionary<string, uint[]>.Empty;
+
         public ImmutableDictionary<int, ShopPriceGroup> ShopPrices { get; private set; }
+
+        /// <summary>Weapons the client has no model for (no scene in their own _eu_weapon.x7 entry).</summary>
+        public ImmutableHashSet<ItemNumber> WeaponsWithoutModel { get; internal set; } =
+            ImmutableHashSet<ItemNumber>.Empty;
+
+        /// <summary>False for an item the client would show without a model (see <see cref="WeaponsWithoutModel"/>).</summary>
+        public bool HasClientModel(ItemNumber itemNumber) => !WeaponsWithoutModel.Contains(itemNumber);
+
+        /// <summary>
+        /// Switches off the shop listings of items without a client model: the shop doesn't offer them and
+        /// giveall skips them (owned ones stay usable). Capsules leave them out (<see cref="CapsuleOpener"/>).
+        /// </summary>
+        internal void HideItemsWithoutModel()
+        {
+            var hidden = 0;
+            foreach (var item in ShopItems.Values.Where(x => !HasClientModel(x.ItemNumber)))
+            {
+                foreach (var info in item.ItemInfos.Where(x => x.IsEnabled))
+                {
+                    info.IsEnabled = false;
+                    hidden++;
+                }
+            }
+
+            if (hidden > 0)
+                _logger.Information("Hid {Count} shop listings of items without a client model", hidden);
+        }
         public ImmutableDictionary<int, LevelReward> LevelRewards { get; private set; }
         public string ShopVersion { get; private set; }
 

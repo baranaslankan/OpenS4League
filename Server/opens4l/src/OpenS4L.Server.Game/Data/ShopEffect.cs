@@ -7,6 +7,12 @@ namespace OpenS4L.Server.Game.Data
         public int Id { get; set; }
         public uint Effect { get; set; }
 
+        public ShopEffect(int id, uint effect)
+        {
+            Id = id;
+            Effect = effect;
+        }
+
         public ShopEffect(ShopEffectEntity entity)
         {
             Id = entity.Id;

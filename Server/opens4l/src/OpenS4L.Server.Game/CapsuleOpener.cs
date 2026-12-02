@@ -33,11 +33,13 @@ namespace OpenS4L.Server.Game
             var isPermanent = (Func<CapsuleRewardInfo, bool>)(r => IsPermanent(r, gameData));
             var boosted = false;
             var rolled = new List<(CapsuleRewardInfo Reward, float Boost)>();
-            // Only rewards the shop knows can be given; they are left out before rolling, so an
-            // unknown reward neither wastes the roll nor the booster.
+            // Only rewards the shop knows and the client can draw can be given; they are left out before
+            // rolling, so an unknown reward neither wastes the roll nor the booster.
             var groups = info.Groups.Select(g => new CapsuleRewardGroup
             {
-                Rewards = g.Rewards.Where(r => r.Type == CapsuleRewardType.PEN || gameData.GetShopItem(r.ItemNumber) != null).ToList()
+                Rewards = g.Rewards.Where(r => r.Type == CapsuleRewardType.PEN ||
+                                               gameData.GetShopItem(r.ItemNumber) != null &&
+                                               gameData.HasClientModel(r.ItemNumber)).ToList()
             });
             foreach (var group in groups)
             {

@@ -752,6 +752,63 @@ namespace OpenS4L.Server.Mapping.Tests
             Assert.False(new PlayerItem(_ctx.Get<Logging.ILogger<PlayerInventory>>(), _ctx.GameData, plr.Inventory, entity).IsDirty);
         }
 
+        private static ShopEffectGroup EffectGroup(int id, uint preview, params uint[] effects)
+        {
+            return new ShopEffectGroup(new ShopEffectGroupEntity
+            {
+                Id = id, Name = preview.ToString(), PreviewEffect = preview,
+                ShopEffects = effects.Select((x, i) => new ShopEffectEntity { Id = id * 10 + i, Effect = x }).ToList()
+            });
+        }
+
+        [Fact]
+        public async Task NormalizeShopEffects_groupsGetTheItemsEffects_oldItemsAreMoved()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9392, withPen: false);
+            var created = plr.Inventory.CreateFromShop(Gun);
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(21001, new uint[] { 1299600007, 1201300005 })
+                .Add(27001, new uint[] { 1299600007, 1207300005 })
+                .Add(12002, new uint[] { 1102303008, 1102800001 });
+            _ctx.GameData.ShopEffects = new Dictionary<int, ShopEffectGroup>
+            {
+                // older shop data: two Force Pack groups with the same (old) effects, so the client
+                // coloured both as the first one
+                [61] = EffectGroup(61, 21001, 1101301005, 1102303007),
+                [62] = EffectGroup(62, 27001, 1101301005, 1102303007),
+                // a group the EU shop doesn't have, holding a group id the client can't take
+                [63] = EffectGroup(63, 77, 77, 12002),
+                // old effects only one group had
+                [64] = EffectGroup(64, 12002, 1102303008),
+                [65] = EffectGroup(65, 5, 5)
+            }.ToImmutableDictionary();
+
+            _ctx.GameData.NormalizeShopEffects();
+
+            uint[] Effects(int id) => _ctx.GameData.ShopEffects[id].Effects.Select(x => x.Effect).ToArray();
+            Assert.Equal(new uint[] { 1299600007, 1201300005 }, Effects(61));
+            Assert.Equal(new uint[] { 1299600007, 1207300005 }, Effects(62));
+            Assert.Equal(new uint[] { 77, 1102303008, 1102800001 }, Effects(63));
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, Effects(64));
+            Assert.Equal(new uint[] { 5 }, Effects(65));
+
+            var entity = new PlayerItemEntity
+            {
+                Id = 123457, PlayerId = 9392,
+                ShopItemInfoId = created.GetShopItemInfo().Id, ShopPriceId = created.GetShopPrice().Id,
+                Effects = "[1102303008]", PurchaseDate = DateTimeOffset.Now.ToUnixTimeSeconds()
+            };
+            var logger = _ctx.Get<Logging.ILogger<PlayerInventory>>();
+            var moved = new PlayerItem(logger, _ctx.GameData, plr.Inventory, entity);
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, moved.Effects.ToArray());
+            Assert.True(moved.IsDirty);
+
+            // shared by two groups: can't tell which, kept
+            entity.Effects = "[1101301005, 1102303007]";
+            Assert.Equal(new uint[] { 1101301005, 1102303007 },
+                new PlayerItem(logger, _ctx.GameData, plr.Inventory, entity).Effects.ToArray());
+        }
+
         private static CardSeason TwoCardSeason() => new CardSeason
         {
             Number = 2,
@@ -1003,6 +1060,30 @@ namespace OpenS4L.Server.Mapping.Tests
             var reward = Assert.Single(CapsuleOpener.Open(plr, capsule, _ctx.GameData, new Random(3)));
 
             Assert.Equal((gun, ItemPeriodType.None), (reward.ItemNumber, reward.PeriodType));
+        }
+
+        [Fact]
+        public async Task WeaponWithoutClientModel_isNotListed_andCapsulesSkipIt()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9321, withPen: false);
+            var gun = SeedTimedOrPermanentGun(44);
+            // a weapon skin without a scene of its own, in the shop and first in the capsule
+            var skin = new ItemNumber(2000098u);
+            GameFixtures.SeedShopItem(_ctx.GameData, skin);
+            _ctx.GameData.Capsules[Capsule].Groups[0].Rewards.Insert(0, new CapsuleRewardInfo
+            {
+                Type = CapsuleRewardType.Item, ItemNumber = skin, PeriodType = ItemPeriodType.None, Rate = 1000000
+            });
+            _ctx.GameData.WeaponsWithoutModel = ImmutableHashSet.Create(skin);
+
+            _ctx.GameData.HideItemsWithoutModel();
+
+            Assert.All(_ctx.GameData.ShopItems[skin].ItemInfos, x => Assert.False(x.IsEnabled));
+            Assert.Contains(_ctx.GameData.ShopItems[gun].ItemInfos, x => x.IsEnabled);
+            Assert.DoesNotContain(OpenS4L.Server.Game.Commands.PlayerCommands.GiveAllItems(plr, _ctx.GameData, null), x => x.ItemNumber == skin);
+            var capsule = plr.Inventory.First(x => x.ItemNumber == Capsule);
+            var reward = Assert.Single(CapsuleOpener.Open(plr, capsule, _ctx.GameData, new Random(3)));
+            Assert.Equal(gun, reward.ItemNumber);
         }
 
         [Fact]

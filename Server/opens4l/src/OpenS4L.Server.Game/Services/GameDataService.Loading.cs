@@ -223,6 +223,8 @@ namespace OpenS4L.Server.Game.Services
             var actionsDto = Deserialize<ActionListDto>("xml/action.x7");
             var stringTable = Deserialize<StringTableDto>("language/xml/iteminfo_string_table.x7");
 
+            var noModel = new HashSet<ItemNumber>();
+
             // Ugly hack because S4 League devs are shit. Sometimes they add ids multiple times
             var items = Transform().ToArray();
             var dict = new Dictionary<ItemNumber, ItemInfo>();
@@ -230,7 +232,11 @@ namespace OpenS4L.Server.Game.Services
                 dict[item.ItemNumber] = item;
 
             Items = dict.ToImmutableDictionary();
+            WeaponsWithoutModel = noModel.ToImmutableHashSet();
             _logger.Information("Loaded {Count} items", Items.Count);
+            if (noModel.Count > 0)
+                _logger.Information("{Count} weapons have no model of their own in _eu_weapon.x7, they are not handed out: {Items}",
+                    noModel.Count, string.Join(",", noModel.OrderBy(x => x.Id)));
 
             IEnumerable<ItemInfo> Transform()
             {
@@ -353,6 +359,12 @@ namespace OpenS4L.Server.Game.Services
             ItemInfo LoadWeapon(ItemNumber id, ItemListItemEtcDto etc)
             {
                 var weaponDto = weaponsDto.weapon.FirstOrDefault(x => x.item_key == id);
+                // The model (scene) comes only from the weapon's own entry: a skin without one is invisible
+                // in the client, it isn't drawn with its parent's model.
+                if (string.IsNullOrWhiteSpace(weaponDto?.scene?.value1) &&
+                    string.IsNullOrWhiteSpace(weaponDto?.scene?.value2))
+                    noModel.Add(id);
+
                 // Weapon skins (e.g. Virtual Shield) have no entry: they use their parent weapon's.
                 if (weaponDto == null && etc?.parent_numberSpecified == true)
                 {
@@ -433,6 +445,7 @@ namespace OpenS4L.Server.Game.Services
                 _logger.Information("Loading effect groups...");
                 var effects = await db.EffectGroups.Include(x => x.ShopEffects).ToArrayAsync();
                 ShopEffects = effects.ToImmutableDictionary(x => x.Id, x => new ShopEffectGroup(x));
+                NormalizeShopEffects();
                 _logger.Information("Loaded {Count} effect groups", ShopEffects.Count);
 
                 _logger.Information("Loading price groups...");
@@ -443,6 +456,7 @@ namespace OpenS4L.Server.Game.Services
                 _logger.Information("Loading shop items...");
                 var items = await db.Items.Include(x => x.ItemInfos).ToArrayAsync();
                 ShopItems = items.ToImmutableDictionary(x => (ItemNumber)x.Id, x => new ShopItem(x, this));
+                HideItemsWithoutModel();
                 _logger.Information("Loaded {Count} shop items", ShopItems.Count);
 
                 var version = await db.ShopVersion.FirstOrDefaultAsync();
@@ -553,7 +567,9 @@ namespace OpenS4L.Server.Game.Services
                 var (version, books) = CollectBook.Parse(XDocument.Load(path));
                 var known = books
                     .Where(book => book.UsedSlots.Any() &&
-                                   book.UsedSlots.All(i => Items == null || Items.ContainsKey(book.Collect[i].Item)))
+                                   book.UsedSlots.All(i => Items == null ||
+                                                           Items.ContainsKey(book.Collect[i].Item) &&
+                                                           HasClientModel(book.Collect[i].Item)))
                     .ToList();
                 CollectBooks = known.ToDictionary(x => x.Key);
 
