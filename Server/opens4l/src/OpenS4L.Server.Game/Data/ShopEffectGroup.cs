@@ -11,6 +11,14 @@ namespace OpenS4L.Server.Game.Data
         public uint PreviewEffect { get; set; }
         public IList<ShopEffect> Effects { get; set; }
 
+        public ShopEffectGroup(int id, string name, uint previewEffect, IList<ShopEffect> effects)
+        {
+            Id = id;
+            Name = name;
+            PreviewEffect = previewEffect;
+            Effects = effects;
+        }
+
         public ShopEffectGroup(ShopEffectGroupEntity entity)
         {
             Id = entity.Id;

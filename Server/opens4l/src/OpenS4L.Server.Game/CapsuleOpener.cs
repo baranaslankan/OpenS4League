@@ -33,11 +33,13 @@ namespace OpenS4L.Server.Game
             var isPermanent = (Func<CapsuleRewardInfo, bool>)(r => IsPermanent(r, gameData));
             var boosted = false;
             var rolled = new List<(CapsuleRewardInfo Reward, float Boost)>();
-            // Only rewards the shop knows can be given; they are left out before rolling, so an
-            // unknown reward neither wastes the roll nor the booster.
+            // Only rewards the shop knows and the client can draw can be given; they are left out before
+            // rolling, so an unknown reward neither wastes the roll nor the booster.
             var groups = info.Groups.Select(g => new CapsuleRewardGroup
             {
-                Rewards = g.Rewards.Where(r => r.Type == CapsuleRewardType.PEN || gameData.GetShopItem(r.ItemNumber) != null).ToList()
+                Rewards = g.Rewards.Where(r => r.Type == CapsuleRewardType.PEN ||
+                                               gameData.GetShopItem(r.ItemNumber) != null &&
+                                               gameData.HasClientModel(r.ItemNumber)).ToList()
             });
             foreach (var group in groups)
             {
@@ -91,7 +93,9 @@ namespace OpenS4L.Server.Game
                     PeriodType = item.PeriodType,
                     Period = item.Period,
                     Unk1 = item.Color,
-                    Effect = item.Effects.FirstOrDefault()
+                    // The open window names a granted effect group (Force Pack); the item itself
+                    // carries the group's plain effects (GameDataService.ExpandEffects)
+                    Effect = GrantedGroup(effects, noEffects, gameData) ?? item.Effects.FirstOrDefault()
                 });
             }
 
@@ -203,6 +207,19 @@ namespace OpenS4L.Server.Game
         private static readonly System.Text.RegularExpressions.Regex BoosterExemptName = new System.Text.RegularExpressions.Regex(
             @"Random Esperchip Capsule|Normal (Weapon|Costume) Box|^(Weapon|Male Costume|Female Costume) Capsule x\s*\d+|PEN Package|Level ?Up|Reward Capsule|Unique Booster Capsule",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        private static uint? GrantedGroup(uint[] effects, bool noEffects, GameDataService gameData)
+        {
+            if (noEffects || effects == null)
+                return null;
+            foreach (var effect in effects)
+            {
+                if (gameData.EffectMatchMembers.ContainsKey(effect))
+                    return effect;
+            }
+
+            return null;
+        }
 
         public static bool IsBoosterExempt(CapsuleInfo info, GameDataService gameData)
         {

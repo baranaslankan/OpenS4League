@@ -16,6 +16,12 @@ namespace OpenS4L.Server.Game.Data
         public CapsuleSource Source { get; set; }
 
         public IList<CapsuleRewardGroup> Groups { get; set; } = new List<CapsuleRewardGroup>();
+
+        /// <summary>
+        /// Tooltip capsules only: every item the client's tooltip shows (PEN icon excluded) with the
+        /// colours it shows it in (color_index). The tooltip is what the player sees in the capsule.
+        /// </summary>
+        public IDictionary<ItemNumber, ISet<byte>> Listed { get; set; } = new Dictionary<ItemNumber, ISet<byte>>();
     }
 
     public enum CapsuleSource

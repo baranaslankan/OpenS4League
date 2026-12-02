@@ -129,6 +129,50 @@ namespace OpenS4L.Server.Game
                     }
                 }
 
+                // Season card drop (at most one a match)
+                var cardSeason = Room.GameDataService?.CardSeason;
+                if (cardSeason != null)
+                {
+                    var playSeconds = plr.CharacterManager
+                        .Where(c => plr.CharacterStartPlayTime[c.Slot] != default)
+                        .Sum(c => plr.GetCharacterPlayTime(c.Slot).TotalSeconds);
+                    var card = CardSystem.RollDrop(cardSeason, playSeconds, TeamManager.PlayersPlaying.Count(),
+                        System.Random.Shared);
+                    if (card != null)
+                        plr.Inventory.CreateFromShop(card.Value, ItemPeriodType.Units, 1, 0, null);
+                }
+
+                // Enchant mastery for the worn weapons and costumes (20 MP a minute, enchant_data.x7)
+                var enchant = Room.GameDataService?.Enchant;
+                if (enchant != null)
+                {
+                    var gauges = new List<EnchantGaugeDto>();
+                    var multiplier = Enchant.MasteryMultiplier(plr);
+                    foreach (var character in plr.CharacterManager)
+                    {
+                        if (plr.CharacterStartPlayTime[character.Slot] == default)
+                            continue;
+
+                        var minutes = plr.GetCharacterPlayTime(character.Slot).TotalMinutes;
+                        foreach (var item in character.Weapons.GetItems().Concat(character.Costumes.GetItems())
+                                     .Where(item => item != null))
+                        {
+                            if (Enchant.AddMastery(enchant, item, minutes, multiplier))
+                            {
+                                gauges.Add(new EnchantGaugeDto
+                                {
+                                    Unk1 = item.Id,
+                                    Unk2 = (int)item.EnchantMP,
+                                    Unk3 = (byte)(item.EnchantMP >= Enchant.MasteryNeed(enchant, item) ? 1 : 0)
+                                });
+                            }
+                        }
+                    }
+
+                    if (gauges.Count > 0)
+                        plr.Session.Send(new EnchantRefreshEnchantGaugeAckMessage { Unk = gauges.ToArray() });
+                }
+
                 plr.Session.Send(new ItemDurabilityItemAckMessage(
                     itemDurabilityUpdate
                         .Where(x => x.loss > 0)

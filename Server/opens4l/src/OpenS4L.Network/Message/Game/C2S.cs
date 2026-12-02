@@ -285,11 +285,13 @@ namespace OpenS4L.Network.Message.Game
     [BlubContract]
     public class ItemUseEsperChipReqMessage : IGameMessage
     {
+        /// <summary>The item the chip goes into (seen: a pet costume)</summary>
         [BlubMember(0)]
-        public ulong Unk1 { get; set; }
+        public ulong TargetItemId { get; set; }
 
+        /// <summary>The esper chip item (category 7)</summary>
         [BlubMember(1)]
-        public ulong Unk2 { get; set; }
+        public ulong ChipItemId { get; set; }
     }
 
     [BlubContract]

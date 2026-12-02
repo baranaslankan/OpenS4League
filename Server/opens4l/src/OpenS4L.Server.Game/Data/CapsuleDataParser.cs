@@ -89,6 +89,7 @@ namespace OpenS4L.Server.Game.Data
                     .Any(a => a.Name.LocalName.StartsWith("slot_") && uint.TryParse(a.Value.Trim(), out _)));
 
                 var entries = new List<(CapsuleRewardInfo Reward, string Slot)>();
+                var listed = new Dictionary<ItemNumber, ISet<byte>>();
                 for (var i = 1; i <= 10; ++i)
                 {
                     if (!uint.TryParse((string)icons.Attribute("ID_" + i), out var rewardItem) || rewardItem == 0)
@@ -106,6 +107,9 @@ namespace OpenS4L.Server.Game.Data
                     else
                     {
                         byte.TryParse((string)colors?.Attribute("color_" + i), out var color);
+                        if (!listed.TryGetValue(new ItemNumber(rewardItem), out var shown))
+                            listed[new ItemNumber(rewardItem)] = shown = new HashSet<byte>();
+                        shown.Add(color);
                         reward = new CapsuleRewardInfo
                         {
                             Type = CapsuleRewardType.Item,
@@ -143,7 +147,8 @@ namespace OpenS4L.Server.Game.Data
                 if (groups.Count > 0)
                     yield return new CapsuleInfo
                     {
-                        ItemNumber = new ItemNumber(number), Source = CapsuleSource.Tooltip, Groups = groups
+                        ItemNumber = new ItemNumber(number), Source = CapsuleSource.Tooltip, Groups = groups,
+                        Listed = listed
                     };
             }
         }
@@ -253,7 +258,10 @@ namespace OpenS4L.Server.Game.Data
         /// </summary>
         public static int AddMissingSlots(CapsuleInfo table, CapsuleInfo tooltip)
         {
-            if (tooltip == null || tooltip.Groups.Count(g => g.Rewards.Any(r => r.Type == CapsuleRewardType.Item)) < 2)
+            // Also for tooltips with one item roll: the community table gives e.g. the Level Up
+            // capsules (4031135..) only PEN, while the client shows the next capsule and boosters
+            // in them, and FUMBI capsules 300..900 PEN where the client says "900~300,000".
+            if (tooltip == null)
                 return 0;
 
             var changed = 0;
@@ -363,6 +371,41 @@ namespace OpenS4L.Server.Game.Data
                 ++changed;
             }
 
+            return changed;
+        }
+
+        /// <summary>
+        /// Makes a reward table give what the client's tooltip shows: an item the tooltip lists
+        /// takes the tooltip's colour when the table's is not one the tooltip shows it in, and an
+        /// item the tooltip does not list at all is dropped (the player could never see it in the
+        /// capsule). Groups left empty go. Returns how many rewards were changed or dropped.
+        /// Without a tooltip, or one that lists no items, the table stays as it is.
+        /// </summary>
+        public static int MatchTooltipContents(CapsuleInfo table, CapsuleInfo tooltip)
+        {
+            if (tooltip == null || tooltip.Listed.Count == 0)
+                return 0;
+
+            var changed = 0;
+            foreach (var group in table.Groups)
+            {
+                foreach (var reward in group.Rewards.Where(r => r.Type == CapsuleRewardType.Item).ToList())
+                {
+                    if (!tooltip.Listed.TryGetValue(reward.ItemNumber, out var colors))
+                    {
+                        group.Rewards.Remove(reward);
+                        ++changed;
+                    }
+                    else if (colors.Count > 0 && !colors.Contains(reward.Color))
+                    {
+                        reward.Color = colors.Min();
+                        ++changed;
+                    }
+                }
+            }
+
+            foreach (var empty in table.Groups.Where(g => g.Rewards.Count == 0).ToList())
+                table.Groups.Remove(empty);
             return changed;
         }
 

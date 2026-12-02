@@ -10,6 +10,14 @@ namespace OpenS4L.Server.Game.Data
 
         public string Image { get; set; }
 
+        /// <summary>
+        /// For an esper chip, what it fits (item.x7 &lt;esperchip apply_category apply_sub_category
+        /// weapon_type&gt;): category 1 costume / 2 weapon; 0 = not a chip.
+        /// </summary>
+        public int EsperChipCategory { get; set; }
+        public int EsperChipSubCategory { get; set; }
+        public int EsperChipWeaponType { get; set; }
+
         public override string ToString()
         {
             return Name + " - " + ItemNumber;
@@ -34,6 +42,9 @@ namespace OpenS4L.Server.Game.Data
     public class ItemInfoWeapon : ItemInfo
     {
         public byte Type { get; set; }
+
+        /// <summary>_eu_weapon.x7 ability category (1..8), also the weapon enchant effect lower_category.</summary>
+        public byte Category { get; set; }
         public float RateOfFire { get; set; }
         public float Power { get; set; }
         public float MoveSpeedRate { get; set; }

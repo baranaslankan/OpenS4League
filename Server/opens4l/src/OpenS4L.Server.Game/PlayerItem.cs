@@ -94,13 +94,22 @@ namespace OpenS4L.Server.Game
                 }
             }
 
-            Effects = new PlayerItemEffectCollection(this, effects);
+            // Stored effect groups (12002) become their plain effects (a group id crashes the client), and
+            // sets of an older shop data become the group's current ones
+            var expanded = _gameDataService.ItemEffects(effects, ItemNumber);
+            Effects = new PlayerItemEffectCollection(this, expanded);
             PurchaseDate = DateTimeOffset.FromUnixTimeSeconds(entity.PurchaseDate);
             _durability = entity.Durability;
             _enchantMP = (uint)entity.MP;
             _enchantLevel = (uint)entity.MPLevel;
 
             SetExistsState(true);
+            if (!expanded.SequenceEqual(effects ?? Array.Empty<uint>()))
+            {
+                logger.Information("Item={ItemId} effects {Old} stored as {New}", entity.Id, entity.Effects,
+                    string.Join(",", expanded));
+                SetDirtyState(true);
+            }
         }
 
         internal PlayerItem(GameDataService gameDataService, PlayerInventory inventory, long id,
@@ -115,7 +124,7 @@ namespace OpenS4L.Server.Game
             PeriodType = price.PeriodType;
             Period = price.Period;
             Color = color;
-            Effects = new PlayerItemEffectCollection(this, effects);
+            Effects = new PlayerItemEffectCollection(this, _gameDataService.ItemEffects(effects, ItemNumber));
             PurchaseDate = purchaseDate;
             _durability = price.Durability;
         }

@@ -9,6 +9,7 @@ using OpenS4L.Common;
 using OpenS4L.Database;
 using OpenS4L.Database.Auth;
 using OpenS4L.Database.Game;
+using OpenS4L.Network.Data.Game;
 using OpenS4L.Network.Message.Game;
 using OpenS4L.Server.Game;
 using OpenS4L.Server.Game.Data;
@@ -271,15 +272,30 @@ namespace OpenS4L.Server.Mapping.Tests
         }
 
         [Fact]
-        public async Task CreateFromShop_effectGroupReward_isKept()
+        public async Task CreateFromShop_effectGroupReward_carriesTheGroupsEffects()
         {
             var (plr, _) = await LoginWithCapsuleAsync(9311, withPen: false);
+            typeof(GameDataService).GetProperty(nameof(GameDataService.EffectMatches))
+                .SetValue(_ctx.GameData, ImmutableHashSet.Create<uint>(12002));
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 });
+
+            var item = plr.Inventory.CreateFromShop(Gun, effects: new uint[] { 12002 });
+
+            // the group id itself would crash the client in a room (GameDataService.IsClientSafeEffect)
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, item.Effects.ToArray());
+        }
+
+        [Fact]
+        public async Task CreateFromShop_effectGroupWithoutMembers_isDropped()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9390, withPen: false);
             typeof(GameDataService).GetProperty(nameof(GameDataService.EffectMatches))
                 .SetValue(_ctx.GameData, ImmutableHashSet.Create<uint>(12002));
 
             var item = plr.Inventory.CreateFromShop(Gun, effects: new uint[] { 12002 });
 
-            Assert.Equal(new uint[] { 12002 }, item.Effects.ToArray());
+            Assert.Empty(item.Effects);
         }
 
         [Fact]
@@ -649,6 +665,8 @@ namespace OpenS4L.Server.Mapping.Tests
                 (ItemPeriodType.None, 0), (ItemPeriodType.Days, 30)));
             typeof(GameDataService).GetProperty(nameof(GameDataService.EffectMatches))
                 .SetValue(_ctx.GameData, ImmutableHashSet.Create<uint>(12002));
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 });
             var info = _ctx.GameData.Capsules[Capsule];
             info.Groups[0].Rewards[0] = new CapsuleRewardInfo
             {
@@ -660,7 +678,319 @@ namespace OpenS4L.Server.Mapping.Tests
             var reward = Assert.Single(CapsuleOpener.Open(plr, capsule, _ctx.GameData, new Random(1)));
 
             Assert.Equal((ItemPeriodType.Days, (ushort)30, 12002u), (reward.PeriodType, reward.Period, reward.Effect));
-            Assert.Equal(new uint[] { 12002 }, plr.Inventory.Single(x => x.ItemNumber == gun).Effects.ToArray());
+            // the open shows the group; the item carries its effects
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, plr.Inventory.Single(x => x.ItemNumber == gun).Effects.ToArray());
+        }
+
+        [Theory]
+        [InlineData(1102303008u, true)]  // Attack+12% (type 303, index 3)
+        [InlineData(1102800001u, true)]  // type 800: no list, the client skips it
+        [InlineData(1999300010u, true)]  // type 300, index 0
+        [InlineData(1104300008u, true)]
+        [InlineData(1u, true)]           // type 0: the single list
+        [InlineData(77u, true)]
+        [InlineData(10002u, false)]      // Force Pack groups: type 10..16, index -290..-284
+        [InlineData(12002u, false)]
+        [InlineData(15002u, false)]
+        [InlineData(16002u, false)]
+        [InlineData(7012255u, false)]    // type 12
+        [InlineData(1100361001u, false)] // type 361: index -1
+        [InlineData(1100365001u, true)]  // type 365: no list
+        [InlineData(1100500001u, false)] // type 500: index -100 in the 15-list array
+        [InlineData(1100605001u, true)]  // type 605: index 5
+        [InlineData(1100615001u, true)]  // type 615: no list
+        public void IsClientSafeEffect_followsTheClientsListIndex(uint effect, bool safe)
+        {
+            Assert.Equal(safe, GameDataService.IsClientSafeEffect(effect));
+        }
+
+        [Fact]
+        public void ReadEffectMatchMembers_readsTheShopsEffectGroups()
+        {
+            var doc = XDocument.Parse(
+                "<effect_match_list><effect_match key=\"12002\"><effects effect_id=\"1102303008\" />" +
+                "<effects effect_id=\"1102800001\" /></effect_match><effect_match key=\"21020\" />" +
+                "<effect_match key=\"x\"><effects effect_id=\"1\" /></effect_match></effect_match_list>");
+
+            var members = GameDataService.ReadEffectMatchMembers(doc);
+
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, Assert.Single(members).Value);
+        }
+
+        [Fact]
+        public void ExpandEffects_replacesGroups_keepsPlainEffects_dropsWhatTheClientCannotIndex()
+        {
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 })
+                .Add(15002, new uint[] { 1105300008, 1105800001 });
+
+            Assert.Equal(new uint[] { 1102303008, 1102800001, 1104300008, 1105300008, 1105800001 },
+                _ctx.GameData.ExpandEffects(new uint[] { 12002, 1104300008, 13002, 15002, 1102303008 }));
+            Assert.Empty(_ctx.GameData.ExpandEffects(null));
+        }
+
+        [Fact]
+        public async Task StoredItem_withEffectGroup_loadsWithItsEffects_andIsSavedAgain()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9391, withPen: false);
+            var created = plr.Inventory.CreateFromShop(Gun);
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 });
+            var entity = new PlayerItemEntity
+            {
+                Id = 123456, PlayerId = 9391,
+                ShopItemInfoId = created.GetShopItemInfo().Id, ShopPriceId = created.GetShopPrice().Id,
+                Effects = "[12002]", PurchaseDate = DateTimeOffset.Now.ToUnixTimeSeconds()
+            };
+
+            var item = new PlayerItem(_ctx.Get<Logging.ILogger<PlayerInventory>>(), _ctx.GameData, plr.Inventory, entity);
+
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, item.Effects.ToArray());
+            Assert.True(item.IsDirty);
+
+            entity.Effects = "[1102303008, 1102800001]";
+            Assert.False(new PlayerItem(_ctx.Get<Logging.ILogger<PlayerInventory>>(), _ctx.GameData, plr.Inventory, entity).IsDirty);
+        }
+
+        private static ShopEffectGroup EffectGroup(int id, uint preview, params uint[] effects)
+        {
+            return new ShopEffectGroup(new ShopEffectGroupEntity
+            {
+                Id = id, Name = preview.ToString(), PreviewEffect = preview,
+                ShopEffects = effects.Select((x, i) => new ShopEffectEntity { Id = id * 10 + i, Effect = x }).ToList()
+            });
+        }
+
+        [Fact]
+        public async Task NormalizeShopEffects_groupsGetTheItemsEffects_oldItemsAreMoved()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9392, withPen: false);
+            var created = plr.Inventory.CreateFromShop(Gun);
+            _ctx.GameData.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(21001, new uint[] { 1299600007, 1201300005 })
+                .Add(27001, new uint[] { 1299600007, 1207300005 })
+                .Add(12002, new uint[] { 1102303008, 1102800001 });
+            _ctx.GameData.ShopEffects = new Dictionary<int, ShopEffectGroup>
+            {
+                // older shop data: two Force Pack groups with the same (old) effects, so the client
+                // coloured both as the first one
+                [61] = EffectGroup(61, 21001, 1101301005, 1102303007),
+                [62] = EffectGroup(62, 27001, 1101301005, 1102303007),
+                // a group the EU shop doesn't have, holding a group id the client can't take
+                [63] = EffectGroup(63, 77, 77, 12002),
+                // old effects only one group had
+                [64] = EffectGroup(64, 12002, 1102303008),
+                [65] = EffectGroup(65, 5, 5)
+            }.ToImmutableDictionary();
+
+            _ctx.GameData.NormalizeShopEffects();
+
+            uint[] Effects(int id) => _ctx.GameData.ShopEffects[id].Effects.Select(x => x.Effect).ToArray();
+            Assert.Equal(new uint[] { 1299600007, 1201300005 }, Effects(61));
+            Assert.Equal(new uint[] { 1299600007, 1207300005 }, Effects(62));
+            Assert.Equal(new uint[] { 77, 1102303008, 1102800001 }, Effects(63));
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, Effects(64));
+            Assert.Equal(new uint[] { 5 }, Effects(65));
+
+            var entity = new PlayerItemEntity
+            {
+                Id = 123457, PlayerId = 9392,
+                ShopItemInfoId = created.GetShopItemInfo().Id, ShopPriceId = created.GetShopPrice().Id,
+                Effects = "[1102303008]", PurchaseDate = DateTimeOffset.Now.ToUnixTimeSeconds()
+            };
+            var logger = _ctx.Get<Logging.ILogger<PlayerInventory>>();
+            var moved = new PlayerItem(logger, _ctx.GameData, plr.Inventory, entity);
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, moved.Effects.ToArray());
+            Assert.True(moved.IsDirty);
+
+            // shared by two groups: can't tell which, kept
+            entity.Effects = "[1101301005, 1102303007]";
+            Assert.Equal(new uint[] { 1101301005, 1102303007 },
+                new PlayerItem(logger, _ctx.GameData, plr.Inventory, entity).Effects.ToArray());
+        }
+
+        [Fact]
+        public void NormalizeShopEffects_sendsEveryClientGroup_andCostumesMoveToTheirSlotsGroup()
+        {
+            var gd = _ctx.GameData;
+            typeof(GameDataService).GetProperty(nameof(GameDataService.EffectMatches))
+                .SetValue(gd, ImmutableHashSet.Create<uint>(12002, 16002));
+            typeof(GameDataService).GetProperty(nameof(GameDataService.Effects)).SetValue(gd,
+                new uint[] { 1100800001, 1102800001, 1102303008, 1101301008, 1106301008, 1106800001 }
+                    .ToImmutableDictionary(x => x, x => new ItemEffect { Id = x }));
+            gd.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 })
+                .Add(16002, new uint[] { 1106301008, 1106800001 })
+                .Add(7012001, new uint[] { 2102304001 }); // not a group the client knows
+            gd.ShopEffects = new Dictionary<int, ShopEffectGroup> { [3] = EffectGroup(3, 5, 5) }.ToImmutableDictionary();
+
+            gd.NormalizeShopEffects();
+
+            // capsule-only groups reach the client, with ids after the shop's
+            var added = gd.ShopEffects.Values.Where(x => x.Id > 3).OrderBy(x => x.PreviewEffect).ToList();
+            Assert.Equal(new uint[] { 12002, 16002 }, added.Select(x => x.PreviewEffect));
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, added[0].Effects.Select(x => x.Effect));
+
+            // pants (sub 2) with the hair slot's EXP+5%: moved to the pants id, now group 12002
+            var pants = new ItemNumber(1, 2, 1031);
+            Assert.Equal(new uint[] { 1102800001, 1102303008 }, gd.ItemEffects(new uint[] { 1100800001, 1102303008 }, pants));
+            // accessory (sub 6) with the shirt slot's stat: 16002
+            Assert.Equal(new uint[] { 1106800001, 1106301008 },
+                gd.ItemEffects(new uint[] { 1100800001, 1101301008 }, new ItemNumber(1, 6, 17)));
+            // a group already: unchanged; no group after the move: unchanged; not a costume: unchanged
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, gd.ItemEffects(new uint[] { 12002 }, pants));
+            Assert.Equal(new uint[] { 1100800001 }, gd.ItemEffects(new uint[] { 1100800001 }, pants));
+            Assert.Equal(new uint[] { 1100800001, 1102303008 },
+                gd.ItemEffects(new uint[] { 1100800001, 1102303008 }, new ItemNumber(2000096u)));
+        }
+
+        private static CardSeason TwoCardSeason() => new CardSeason
+        {
+            Number = 2,
+            Cards = { new ItemNumber(8020001u), new ItemNumber(8020002u) },
+            Reward = new ShopItemDto { ItemNumber = new ItemNumber(4031187u), PeriodType = ItemPeriodType.Units, Period = 1 }
+        };
+
+        [Fact]
+        public void CardSystem_Parse_readsTheRunningSeason()
+        {
+            var season = CardSystem.Parse(XDocument.Parse(@"<card_system_info active=""true""><current_season num=""2""/>
+<season num=""2"" buy_capsule=""4020008"" shop_id=""2"">
+<card num=""2"" item_id=""8020002"" shop_id=""4"" period_type=""USECNT"" period_value=""1"" play_prob=""100"" try_prob=""100"" />
+<card num=""1"" item_id=""8020001"" shop_id=""4"" period_type=""USECNT"" period_value=""1"" play_prob=""400"" try_prob=""100"" />
+<reward item_id=""4031187"" shop_id=""2"" period_type=""USECNT"" period_value=""1"" color=""0"" effect_id=""0""/>
+</season><formula gamble_limit_min_count=""5"" complete_card_count=""10""/></card_system_info>"));
+
+            Assert.Equal(new uint[] { 8020001, 8020002 }, season.Cards.Select(c => c.Id));
+            Assert.Equal((4031187u, ItemPriceType.AP, ItemPeriodType.Units, (ushort)1),
+                (season.Reward.ItemNumber.Id, season.Reward.PriceType, season.Reward.PeriodType, season.Reward.Period));
+            Assert.Null(CardSystem.Parse(XDocument.Parse(@"<card_system_info active=""false""/>")));
+        }
+
+        [Fact]
+        public async Task CardGamble_fullSet_usesOneOfEachCard_andGivesTheReward()
+        {
+            var (plr, channel) = await LoginWithCapsuleAsync(9396, withPen: false);
+            var gds = _ctx.GameData;
+            var units = GameFixtures.SeedUnitPriceGroup(gds);
+            foreach (var id in new uint[] { 8020001, 8020002, 4031187 })
+                GameFixtures.SeedShopItem(gds, new ItemNumber(id), units);
+            gds.CardSeason = TwoCardSeason();
+            plr.Inventory.CreateFromShop(new ItemNumber(8020001u), ItemPeriodType.Units, 1);
+            plr.Inventory.CreateFromShop(new ItemNumber(8020001u), ItemPeriodType.Units, 1);
+            plr.Inventory.CreateFromShop(new ItemNumber(8020002u), ItemPeriodType.Units, 1);
+            channel.ClearOutbound();
+
+            await _ctx.Get<InventoryHandler>().OnHandle(new MessageContext { Session = plr.Session }, new CardGambleReqMessage());
+
+            var ack = Assert.Single(channel.Outbound.Select(o => o.GetType().GetProperty("Message")?.GetValue(o))
+                .OfType<CardGambleAckMessage>());
+            Assert.Equal(CardSystem.ResultSuccess, ack.Unk1);
+            Assert.Equal(4031187u, ack.ShopItem.ItemNumber.Id);
+            Assert.Contains(plr.Inventory, x => x.ItemNumber.Id == 4031187u);
+            Assert.Equal(1, plr.Inventory.Where(x => x.ItemNumber.Id == 8020001u).Sum(x => x.Durability));
+            Assert.DoesNotContain(plr.Inventory, x => x.ItemNumber.Id == 8020002u);
+        }
+
+        [Fact]
+        public async Task CardGamble_missingACard_failsAndKeepsTheCards()
+        {
+            var (plr, channel) = await LoginWithCapsuleAsync(9397, withPen: false);
+            var gds = _ctx.GameData;
+            var units = GameFixtures.SeedUnitPriceGroup(gds);
+            foreach (var id in new uint[] { 8020001, 8020002, 4031187 })
+                GameFixtures.SeedShopItem(gds, new ItemNumber(id), units);
+            gds.CardSeason = TwoCardSeason();
+            plr.Inventory.CreateFromShop(new ItemNumber(8020001u), ItemPeriodType.Units, 1);
+            channel.ClearOutbound();
+
+            await _ctx.Get<InventoryHandler>().OnHandle(new MessageContext { Session = plr.Session }, new CardGambleReqMessage());
+
+            var ack = Assert.Single(channel.Outbound.Select(o => o.GetType().GetProperty("Message")?.GetValue(o))
+                .OfType<CardGambleAckMessage>());
+            Assert.Equal(CardSystem.ResultFailed, ack.Unk1);
+            Assert.Contains(plr.Inventory, x => x.ItemNumber.Id == 8020001u);
+            Assert.DoesNotContain(plr.Inventory, x => x.ItemNumber.Id == 4031187u);
+        }
+
+        private static readonly ItemNumber Pet = new ItemNumber(1070016u);
+        private static readonly ItemNumber PetChip = new ItemNumber(7017005u);
+
+        private async Task<(Player plr, FakeSocketChannel channel, PlayerItem pet, PlayerItem chip)> LoginWithChipAsync(
+            uint accountId, params uint[] chipEffects)
+        {
+            var (plr, channel) = await LoginWithCapsuleAsync(accountId, withPen: false);
+            var gds = _ctx.GameData;
+            GameFixtures.SeedShopItem(gds, Pet);
+            GameFixtures.SeedShopItem(gds, PetChip);
+            gds.Items[PetChip].EsperChipCategory = 1;
+            gds.Items[PetChip].EsperChipSubCategory = 7;
+            var pet = plr.Inventory.CreateFromShop(Pet);
+            var info = gds.GetShopItem(PetChip).ItemInfos.First();
+            var chip = plr.Inventory.Create(info, info.PriceGroup.Prices.First(), 0, chipEffects);
+            return (plr, channel, pet, chip);
+        }
+
+        [Fact]
+        public async Task EsperChip_putsItsEffectIntoTheItem_andIsUsedUp()
+        {
+            var (plr, channel, pet, chip) = await LoginWithChipAsync(9392, 2299605001);
+            var petEffects = pet.Effects.ToArray();
+            channel.ClearOutbound();
+
+            await _ctx.Get<InventoryHandler>().OnHandle(new MessageContext { Session = plr.Session },
+                new ItemUseEsperChipReqMessage { TargetItemId = pet.Id, ChipItemId = chip.Id });
+
+            Assert.Equal(petEffects.Append(2299605001u), pet.Effects.ToArray());
+            Assert.DoesNotContain(plr.Inventory, x => x.Id == chip.Id);
+            var messages = channel.Outbound.Select(o => o.GetType().GetProperty("Message")?.GetValue(o)).ToList();
+            Assert.Contains(messages.OfType<ItemUpdateInventoryAckMessage>(), m => m.Item.Id == pet.Id);
+            Assert.Contains(messages.OfType<ItemInventroyDeleteAckMessage>(), m => m.ItemId == chip.Id);
+            var ack = Assert.Single(messages.OfType<ItemUseEsperChipItemAckMessage>());
+            Assert.Equal((ItemUseEsperChipItemAckMessage.ResultSuccess, (long)pet.Id, unchecked((int)2299605001u)),
+                (ack.Result, ack.ItemId, ack.Effect));
+        }
+
+        [Fact]
+        public async Task EsperChip_replacesTheItemsChip()
+        {
+            var (plr, _, pet, chip) = await LoginWithChipAsync(9393, 2299605001);
+            var petEffects = pet.Effects.ToArray();
+            pet.Effects.Add(2299605002);
+
+            Assert.Equal(2299605001u, EsperChip.Insert(plr, pet, chip, _ctx.GameData, new Random(1)));
+            Assert.Equal(petEffects.Append(2299605001u), pet.Effects.ToArray());
+        }
+
+        [Fact]
+        public async Task EsperChip_refusesAnItemItDoesNotFit()
+        {
+            var (plr, channel, _, chip) = await LoginWithChipAsync(9394, 2299605001);
+            var gun = plr.Inventory.CreateFromShop(Gun);
+            channel.ClearOutbound();
+
+            await _ctx.Get<InventoryHandler>().OnHandle(new MessageContext { Session = plr.Session },
+                new ItemUseEsperChipReqMessage { TargetItemId = gun.Id, ChipItemId = chip.Id });
+
+            Assert.Contains(plr.Inventory, x => x.Id == chip.Id);
+            Assert.DoesNotContain(gun.Effects, EsperChip.IsChipEffect);
+            var messages = channel.Outbound.Select(o => o.GetType().GetProperty("Message")?.GetValue(o)).ToList();
+            Assert.Equal(ItemUseEsperChipItemAckMessage.ResultFailed,
+                Assert.Single(messages.OfType<ItemUseEsperChipItemAckMessage>()).Result);
+        }
+
+        [Fact]
+        public async Task EsperChip_unknownItems_areRefused()
+        {
+            var (plr, channel, pet, _) = await LoginWithChipAsync(9395, 2299605001);
+            channel.ClearOutbound();
+
+            await _ctx.Get<InventoryHandler>().OnHandle(new MessageContext { Session = plr.Session },
+                new ItemUseEsperChipReqMessage { TargetItemId = pet.Id, ChipItemId = 424242 });
+
+            var messages = channel.Outbound.Select(o => o.GetType().GetProperty("Message")?.GetValue(o)).ToList();
+            Assert.Equal(ItemUseEsperChipItemAckMessage.ResultFailed,
+                Assert.Single(messages.OfType<ItemUseEsperChipItemAckMessage>()).Result);
         }
 
         private static CapsuleInfo SetBox(uint id, params uint[] parts) => new CapsuleInfo
@@ -765,6 +1095,30 @@ namespace OpenS4L.Server.Mapping.Tests
             var reward = Assert.Single(CapsuleOpener.Open(plr, capsule, _ctx.GameData, new Random(3)));
 
             Assert.Equal((gun, ItemPeriodType.None), (reward.ItemNumber, reward.PeriodType));
+        }
+
+        [Fact]
+        public async Task WeaponWithoutClientModel_isNotListed_andCapsulesSkipIt()
+        {
+            var (plr, _) = await LoginWithCapsuleAsync(9321, withPen: false);
+            var gun = SeedTimedOrPermanentGun(44);
+            // a weapon skin without a scene of its own, in the shop and first in the capsule
+            var skin = new ItemNumber(2000098u);
+            GameFixtures.SeedShopItem(_ctx.GameData, skin);
+            _ctx.GameData.Capsules[Capsule].Groups[0].Rewards.Insert(0, new CapsuleRewardInfo
+            {
+                Type = CapsuleRewardType.Item, ItemNumber = skin, PeriodType = ItemPeriodType.None, Rate = 1000000
+            });
+            _ctx.GameData.WeaponsWithoutModel = ImmutableHashSet.Create(skin);
+
+            _ctx.GameData.HideItemsWithoutModel();
+
+            Assert.All(_ctx.GameData.ShopItems[skin].ItemInfos, x => Assert.False(x.IsEnabled));
+            Assert.Contains(_ctx.GameData.ShopItems[gun].ItemInfos, x => x.IsEnabled);
+            Assert.DoesNotContain(OpenS4L.Server.Game.Commands.PlayerCommands.GiveAllItems(plr, _ctx.GameData, null), x => x.ItemNumber == skin);
+            var capsule = plr.Inventory.First(x => x.ItemNumber == Capsule);
+            var reward = Assert.Single(CapsuleOpener.Open(plr, capsule, _ctx.GameData, new Random(3)));
+            Assert.Equal(gun, reward.ItemNumber);
         }
 
         [Fact]
@@ -956,6 +1310,71 @@ namespace OpenS4L.Server.Mapping.Tests
             var pen = Assert.Single(table.Groups[1].Rewards);
             Assert.Equal((1000u, 100000u), (pen.PEN, pen.PENMax));
             Assert.Equal(new uint[] { 4051918, 4051919, 4051920 }, table.Groups[2].Rewards.Select(r => r.ItemNumber.Id));
+        }
+
+        [Fact]
+        public void AddMissingSlots_oneRollTooltip_levelUpCapsuleGetsItsItems_andFumbiPenTheTooltipRange()
+        {
+            // The community table gives Level Up capsule 4031135 only PEN; the client shows the
+            // next Level Up capsule in it. FUMBI Capsule 1 shows "PEN 900~300,000", the table 300..900.
+            var table = CapsuleDataParser.ParseRewardTable(XDocument.Parse(@"<x><item Number=""4031135"">
+    <group><reward Type=""1"" Data=""0"" Value=""300"" Rate=""40"" /><reward Type=""1"" Data=""0"" Value=""900"" Rate=""20"" /></group>
+  </item></x>")).Single();
+            var strings = new Dictionary<string, string> { ["PEN"] = "PEN{N}900~300,000", ["NEXT"] = "" };
+            var tooltip = CapsuleDataParser.ParseTooltip(
+                TooltipDoc("4031135", (4031154, "NEXT"), (CapsuleDataParser.PenIconItem, "PEN")), strings).Single();
+
+            Assert.Equal(2, CapsuleDataParser.AddMissingSlots(table, tooltip));
+
+            var pen = Assert.Single(table.Groups.SelectMany(g => g.Rewards), r => r.Type == CapsuleRewardType.PEN);
+            Assert.Equal((900u, 300000u), (pen.PEN, pen.PENMax));
+            Assert.Contains(table.Groups.SelectMany(g => g.Rewards), r => r.ItemNumber.Id == 4031154);
+        }
+
+        [Fact]
+        public void AddMissingSlots_tableAlreadyGivingATooltipItem_addsNothing()
+        {
+            var table = CapsuleDataParser.ParseRewardTable(XDocument.Parse(@"<x><item Number=""4030004"">
+    <group><reward Type=""2"" Data=""2010001"" PeriodType=""1"" Value=""0"" Rate=""100"" /></group>
+  </item></x>")).Single();
+            var tooltip = CapsuleDataParser.ParseTooltip(TooltipDoc("4030004", (2010001, "x"), (2010002, "x")),
+                new Dictionary<string, string>()).Single();
+
+            Assert.Equal(0, CapsuleDataParser.AddMissingSlots(table, tooltip));
+            Assert.Single(table.Groups);
+        }
+
+        [Fact]
+        public void MatchTooltipContents_takesTheTooltipsColour_andDropsItemsTheTooltipDoesNotShow()
+        {
+            var table = CapsuleDataParser.ParseRewardTable(XDocument.Parse(@"<x><item Number=""4050013"">
+    <group><reward Type=""2"" Data=""1030031"" PeriodType=""1"" Value=""0"" Color=""1"" Rate=""100"" /></group>
+    <group><reward Type=""2"" Data=""1050030"" PeriodType=""1"" Value=""0"" Color=""1"" Rate=""100"" /></group>
+    <group><reward Type=""2"" Data=""1061143"" PeriodType=""1"" Value=""0"" Rate=""100"" /></group>
+  </item></x>")).Single();
+            var doc = XDocument.Parse(@"<x><item id=""4050013""><capsule_icon ID_1=""1030031"" ID_2=""1050030"" />
+<color_index color_1=""0"" color_2=""1"" /></item></x>");
+            var tooltip = CapsuleDataParser.ParseTooltip(doc, new Dictionary<string, string>()).Single();
+
+            Assert.Equal(2, CapsuleDataParser.MatchTooltipContents(table, tooltip));
+
+            var rewards = table.Groups.SelectMany(g => g.Rewards).ToList();
+            Assert.Equal(new uint[] { 1030031, 1050030 }, rewards.Select(r => r.ItemNumber.Id));
+            Assert.Equal(new byte[] { 0, 1 }, rewards.Select(r => r.Color));
+            Assert.Equal(2, table.Groups.Count);
+        }
+
+        [Fact]
+        public void MatchTooltipContents_tooltipWithoutItems_leavesTheTable()
+        {
+            var table = CapsuleDataParser.ParseRewardTable(XDocument.Parse(@"<x><item Number=""4020001"">
+    <group><reward Type=""2"" Data=""1030031"" PeriodType=""1"" Value=""0"" Rate=""100"" /></group>
+  </item></x>")).Single();
+            var tooltip = CapsuleDataParser.ParseTooltip(TooltipDoc("4020001", (CapsuleDataParser.PenIconItem, "PEN")),
+                new Dictionary<string, string> { ["PEN"] = "PEN{N}900~300,000" }).Single();
+
+            Assert.Equal(0, CapsuleDataParser.MatchTooltipContents(table, tooltip));
+            Assert.Single(table.Groups);
         }
 
         [Fact]

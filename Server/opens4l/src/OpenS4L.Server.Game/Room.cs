@@ -28,6 +28,7 @@ namespace OpenS4L.Server.Game
         private ILogger _logger;
         private readonly GameRuleResolver _gameRuleResolver;
         private readonly GameDataService _gameDataService;
+        internal GameDataService GameDataService => _gameDataService;
         private readonly ISchedulerService _schedulerService;
         private readonly IMessageBus _messageBus;
         private readonly GameMapper _mapper;
@@ -212,6 +213,23 @@ namespace OpenS4L.Server.Game
             plr.Session.Send(new RoomPlayerInfoListForEnterPlayerAckMessage(
                 _players.Values.Select(x => _mapper.ToRoomPlayerDto(x)).ToArray())
             );
+
+            // Running collection book rewards (book key per player) so every client applies them.
+            if (plr.ActiveCollectBook != 0)
+            {
+                Broadcast(new RoomEnterPlayerInfoForCollectBookAckMessage
+                {
+                    Unk1 = plr.Account.Id,
+                    Unk2 = (int)plr.ActiveCollectBook
+                });
+            }
+
+            var books = _players.Values.Where(x => x.ActiveCollectBook != 0)
+                .Select(x => new RoomPlayerBookInfoDto { Unk1 = x.Account.Id, Unk2 = (int)x.ActiveCollectBook })
+                .ToArray();
+            if (books.Length > 0)
+                plr.Session.Send(new RoomPlayerInfoListForEnterPlayerForCollectBookAckMessage { Unk = books });
+
             OnPlayerJoining(plr);
 
             return RoomJoinError.OK;

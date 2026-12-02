@@ -94,6 +94,7 @@ namespace OpenS4L.Server.Mapping.Tests
             services.AddSingleton<IdGeneratorService>();
             services.AddSingleton<GameMapper>();
             services.AddSingleton<RandomShopService>();
+            services.AddSingleton<CollectBookService>();
             services.AddSingleton(GameData);
             services.AddSingleton<GameRuleResolver>();
             services.AddTransient<GameRuleStateMachine>();
