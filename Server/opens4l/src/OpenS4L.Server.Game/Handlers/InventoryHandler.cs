@@ -13,7 +13,7 @@ namespace OpenS4L.Server.Game.Handlers
     internal class InventoryHandler
         : IHandle<ItemUseItemReqMessage>, IHandle<ItemRepairItemReqMessage>, IHandle<ItemRefundItemReqMessage>,
           IHandle<ItemDiscardItemReqMessage>, IHandle<ItemUseCapsuleReqMessage>,
-          IHandle<ItemUseEsperChipReqMessage>, IHandle<CardGambleReqMessage>
+          IHandle<ItemUseEsperChipReqMessage>, IHandle<CardGambleReqMessage>, IHandle<ItemEnchanReqMessage>
     {
         private readonly ILogger _logger;
         private readonly GameDataService _gameDataService;
@@ -51,6 +51,40 @@ namespace OpenS4L.Server.Game.Handlers
                     : r.ItemNumber.ToString())));
             session.Send(new ItemUseCapsuleAckMessage(rewards, CapsuleOpener.ResultSuccess));
             return true;
+        }
+
+        // Item_Enchan_Req (client FUN_00d30350): Unk1 the item, Unk2 the support item or 0.
+        [Inline]
+        public Task<bool> OnHandle(MessageContext context, ItemEnchanReqMessage message)
+        {
+            var session = context.GetSession<Session>();
+            var plr = session.Player;
+            if (plr == null)
+                return Task.FromResult(true);
+
+            var item = plr.Inventory[(ulong)message.Unk1];
+            var support = message.Unk2 == 0 ? null : plr.Inventory[(ulong)message.Unk2];
+            var outcome = Enchant.Apply(plr, item, support, _gameDataService.Enchant, _gameDataService, Random.Shared);
+            _logger.Information("Enchant {ItemNumber}: result {Result}, effect {Effect}", item?.ItemNumber,
+                outcome.Result, outcome.Effect);
+
+            if (outcome.Result >= Enchant.ResultReset)
+            {
+                plr.SendMoneyUpdate();
+                plr.Inventory.SendItemUpdate(item);
+                session.Send(new EnchantRefreshEnchantGaugeAckMessage
+                {
+                    Unk = new[] { new EnchantGaugeDto { Unk1 = item.Id, Unk2 = (int)item.EnchantMP, Unk3 = 0 } }
+                });
+            }
+
+            session.Send(new EnchantEnchantItemAckMessage
+            {
+                Unk1 = outcome.Result,
+                Unk2 = item?.Id ?? 0,
+                Unk3 = (int)outcome.Effect
+            });
+            return Task.FromResult(true);
         }
 
         [Inline]

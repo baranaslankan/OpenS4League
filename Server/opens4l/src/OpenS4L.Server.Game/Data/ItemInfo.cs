@@ -42,6 +42,9 @@ namespace OpenS4L.Server.Game.Data
     public class ItemInfoWeapon : ItemInfo
     {
         public byte Type { get; set; }
+
+        /// <summary>_eu_weapon.x7 ability category (1..8), also the weapon enchant effect lower_category.</summary>
+        public byte Category { get; set; }
         public float RateOfFire { get; set; }
         public float Power { get; set; }
         public float MoveSpeedRate { get; set; }

@@ -106,6 +106,20 @@ namespace OpenS4L.Server.Game.Services
         /// <summary>The running card season, null when the client data has none.</summary>
         public CardSeason CardSeason { get; internal set; }
 
+        /// <summary>Enchant tables and effect pool (see <see cref="Enchant"/>).</summary>
+        public EnchantData Enchant { get; internal set; }
+
+        /// <summary>Collection books the client can show (see <see cref="LoadCollectBook"/>).</summary>
+        public IDictionary<uint, CollectBookInfo> CollectBooks { get; internal set; } =
+            new Dictionary<uint, CollectBookInfo>();
+
+        /// <summary>Collect_Book_Update_Info_Ack content: data (LZO or raw), lengths, version.</summary>
+        public (byte[] Data, int CompressedLength, int DecompressedLength, string Version) CollectBookClientData
+        {
+            get;
+            internal set;
+        } = (Array.Empty<byte>(), 0, 0, "0");
+
         public ImmutableDictionary<ItemNumber, ItemInfo> Items { get; private set; }
         public ImmutableArray<DefaultItem> DefaultItems { get; private set; }
         public ImmutableDictionary<string, GameTempo> GameTempos { get; private set; }
@@ -196,6 +210,8 @@ namespace OpenS4L.Server.Game.Services
             LoadEquipLimits();
             LoadCapsules();
             LoadCardSystem();
+            LoadCollectBook();
+            LoadEnchant();
             LoadRandomShop();
             await LoadShop();
             await LoadLevelRewards();

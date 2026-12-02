@@ -71,8 +71,8 @@ namespace OpenS4L.Server.Game.Services
                 }
                 else
                 {
-                    // Note: the legacy update path deliberately omits MP/MPLevel (only new items
-                    // persist them); reproduced faithfully so enchanting MP isn't overwritten here.
+                    // The legacy update path left MP/MPLevel out, so enchant mastery and enchant
+                    // counts were lost on every save after the first; they are written now.
                     db.PlayerItems.Update(new PlayerItemEntity
                     {
                         Id = item.Id,
@@ -82,7 +82,9 @@ namespace OpenS4L.Server.Game.Services
                         Effects = item.Effects,
                         Color = item.Color,
                         PurchaseDate = item.PurchaseDate,
-                        Durability = item.Durability
+                        Durability = item.Durability,
+                        MP = item.MP,
+                        MPLevel = item.MPLevel
                     });
                 }
             }

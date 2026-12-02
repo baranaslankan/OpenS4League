@@ -83,6 +83,9 @@ namespace OpenS4L.Server.Game
         public int Level => _gameDataService.GetLevelFromExperience(_totalExperience).Level;
 
         public Room Room { get; internal set; }
+
+        /// <summary>Book key of the running collection book reward (0 = none), see CollectBookService.</summary>
+        public uint ActiveCollectBook { get; set; }
         public byte Slot { get; internal set; }
         public PlayerState State
         {

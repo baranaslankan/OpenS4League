@@ -9,6 +9,7 @@ using System.Xml.Linq;
 using Microsoft.EntityFrameworkCore;
 using OpenS4L.Database;
 using OpenS4L.Database.Game;
+using OpenS4L.Network;
 using OpenS4L.Resource.xml;
 using OpenS4L.Resource.Xml;
 using OpenS4L.Server.Game.Data;
@@ -369,6 +370,7 @@ namespace OpenS4L.Server.Game.Services
                 var item = new ItemInfoWeapon
                 {
                     Type = (byte)ability.type,
+                    Category = (byte)ability.category,
                     RateOfFire = float.Parse(ability.rate_of_fire, CultureInfo.InvariantCulture),
                     Power = float.Parse(ability.power, CultureInfo.InvariantCulture),
                     MoveSpeedRate = float.Parse(ability.move_speed_rate, CultureInfo.InvariantCulture),
@@ -530,6 +532,73 @@ namespace OpenS4L.Server.Game.Services
             catch (Exception ex) when (ex is System.Xml.XmlException || ex is IOException)
             {
                 _logger.Warning(ex, "Card system at {Path} unusable", path);
+            }
+        }
+
+        /// <summary>
+        /// Collection books from the official EU shop cache <c>server/eu2019/_eu_collect_book.xml</c>. Books with an
+        /// item this client doesn't know (added after v1267) are left out: the client can't show them.
+        /// </summary>
+        public void LoadCollectBook()
+        {
+            var path = Path.Combine(_resourcePath, "server", "eu2019", "_eu_collect_book.xml");
+            if (!File.Exists(path))
+            {
+                _logger.Warning("No collection book at {Path}", path);
+                return;
+            }
+
+            try
+            {
+                var (version, books) = CollectBook.Parse(XDocument.Load(path));
+                var known = books
+                    .Where(book => book.UsedSlots.Any() &&
+                                   book.UsedSlots.All(i => Items == null || Items.ContainsKey(book.Collect[i].Item)))
+                    .ToList();
+                CollectBooks = known.ToDictionary(x => x.Key);
+
+                var data = CollectBook.BuildClientData(known);
+                try
+                {
+                    var compressed = data.CompressLZO();
+                    CollectBookClientData = (compressed, compressed.Length, data.Length, version);
+                }
+                catch (Exception ex) when (ex is TypeInitializationException || ex is DllNotFoundException)
+                {
+                    CollectBookClientData = (data, 0, 0, version);
+                }
+
+                _logger.Information("Collection book {Version}: {Count} of {Total} books", version, known.Count,
+                    books.Count);
+            }
+            catch (Exception ex) when (ex is System.Xml.XmlException || ex is IOException ||
+                                       ex is FormatException || ex is ArgumentException)
+            {
+                _logger.Warning(ex, "Collection book at {Path} unusable", path);
+            }
+        }
+
+        public void LoadEnchant()
+        {
+            var path = Path.Combine(_resourcePath, "xml", "enchant_data.x7");
+            var effectsPath = Path.Combine(_resourcePath, "xml", "effect_list.x7");
+            if (!File.Exists(path))
+            {
+                _logger.Warning("No enchant data at {Path}", path);
+                return;
+            }
+
+            try
+            {
+                Enchant = EnchantData.Parse(XDocument.Load(path),
+                    File.Exists(effectsPath) ? XDocument.Load(effectsPath) : null);
+                _logger.Information("Enchant: {Steps} steps, {Effects} effects", Enchant.MaxCount,
+                    Enchant.Effects.Count);
+            }
+            catch (Exception ex) when (ex is System.Xml.XmlException || ex is IOException ||
+                                       ex is FormatException || ex is ArgumentException)
+            {
+                _logger.Warning(ex, "Enchant data at {Path} unusable", path);
             }
         }
 

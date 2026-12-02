@@ -18,6 +18,18 @@ namespace OpenS4L.Server.Game
         /// What completing the set gives. S8 season 2: 4031187 "Unique Skill Capsule", one use.
         /// </summary>
         public ShopItemDto Reward { get; set; }
+
+        /// <summary>play_prob per card (same order as <see cref="Cards"/>): which card a drop gives.</summary>
+        public IList<int> PlayProb { get; set; } = new List<int>();
+
+        /// <summary>try_prob per card, read as percent (estimated).</summary>
+        public IList<int> TryProb { get; set; } = new List<int>();
+
+        /// <summary>formula: minimum play seconds / players for a drop and the reference time / players.</summary>
+        public int PlayLimitTime { get; set; } = 240;
+        public int PlayLimitMinCount { get; set; } = 6;
+        public int PlayDefaultTime { get; set; } = 600;
+        public int PlayDefaultCount { get; set; } = 12;
     }
 
     /// <summary>
@@ -51,7 +63,20 @@ namespace OpenS4L.Server.Game
             foreach (var card in season.Elements("card").OrderBy(c => (int?)c.Attribute("num") ?? 0))
             {
                 if (uint.TryParse((string)card.Attribute("item_id"), out var id) && id != 0)
+                {
                     result.Cards.Add(new ItemNumber(id));
+                    result.PlayProb.Add((int?)card.Attribute("play_prob") ?? 0);
+                    result.TryProb.Add((int?)card.Attribute("try_prob") ?? 0);
+                }
+            }
+
+            var formula = root.Element("formula");
+            if (formula != null)
+            {
+                result.PlayLimitTime = (int?)formula.Attribute("play_limit_time") ?? result.PlayLimitTime;
+                result.PlayLimitMinCount = (int?)formula.Attribute("play_limit_min_count") ?? result.PlayLimitMinCount;
+                result.PlayDefaultTime = (int?)formula.Attribute("play_default_time") ?? result.PlayDefaultTime;
+                result.PlayDefaultCount = (int?)formula.Attribute("play_default_count") ?? result.PlayDefaultCount;
             }
 
             var reward = season.Element("reward");
@@ -78,6 +103,37 @@ namespace OpenS4L.Server.Game
             "USECNT" => ItemPeriodType.Units,
             _ => ItemPeriodType.None
         };
+
+        /// <summary>
+        /// Card drop on the result screen (KR announcements: at most one card a match, more likely the longer
+        /// the match). Needs play_limit_time seconds and play_limit_min_count players (client formula). The
+        /// chance, estimated: play time / play_default_time x players / play_default_count (each at most 1)
+        /// x the card's try_prob in percent; the card is picked by play_prob.
+        /// </summary>
+        public static ItemNumber? RollDrop(CardSeason season, double playSeconds, int players, Random random)
+        {
+            if (season == null || season.Cards.Count == 0 || playSeconds < season.PlayLimitTime ||
+                players < season.PlayLimitMinCount)
+                return null;
+
+            var total = season.PlayProb.Sum();
+            if (total <= 0)
+                return null;
+
+            var roll = random.Next(total);
+            var index = 0;
+            for (; index < season.Cards.Count - 1; ++index)
+            {
+                roll -= season.PlayProb[index];
+                if (roll < 0)
+                    break;
+            }
+
+            var chance = Math.Min(1.0, playSeconds / Math.Max(1, season.PlayDefaultTime)) *
+                         Math.Min(1.0, (double)players / Math.Max(1, season.PlayDefaultCount)) *
+                         Math.Min(100, season.TryProb.ElementAtOrDefault(index)) / 100.0;
+            return random.NextDouble() < chance ? season.Cards[index] : (ItemNumber?)null;
+        }
 
         /// <summary>Uses up one of every card and gives the reward; null (nothing changed) when it can't.</summary>
         public static ShopItemDto Gamble(Player plr, CardSeason season)

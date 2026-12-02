@@ -177,6 +177,7 @@ namespace OpenS4L.Server.Game
                         .AddService<NicknameLookupService>()
                         .AddSingleton<Mappers.GameMapper>()
                         .AddSingleton<RandomShopService>()
+                        .AddSingleton<CollectBookService>()
                         .AddHostedServiceEx<ServerlistService>()
                         .AddHostedServiceEx<GameDataService>()
                         .AddHostedServiceEx<ChannelService>()
