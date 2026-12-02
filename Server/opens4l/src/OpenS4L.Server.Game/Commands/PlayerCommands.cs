@@ -204,6 +204,47 @@ namespace OpenS4L.Server.Game.Commands
             return true;
         }
 
+        /// <summary>
+        /// Deletes the player's items of the given categories (all when null). Worn items are taken off first.
+        /// The character slot coupon (6000015) is kept: it unlocks the extra character slots.
+        /// </summary>
+        public static int ClearItems(Player plr, ItemCategory[] categories)
+        {
+            var items = plr.Inventory
+                .Where(x => categories == null || categories.Contains(x.ItemNumber.Category))
+                .Where(x => x.ItemNumber != (ItemNumber)6000015)
+                .ToList();
+            var removed = 0;
+            foreach (var item in items)
+            {
+                item.CharacterInventory?.Remove(item);
+                if (plr.Inventory.Remove(item))
+                    ++removed;
+            }
+
+            return removed;
+        }
+
+        [Command(
+            CommandUsage.Player | CommandUsage.Console,
+            SecurityLevel.GameMaster,
+            "Usage: clearinv [all|costume|weapon|skill|capsule|boost|coupon|chip|card] [accountId or nickname]  (deletes those items, cannot be undone)"
+        )]
+        public async Task<bool> ClearInv(Player plr, string[] args)
+        {
+            if (args.Length < 1 || args.Length > 2 || !GiveAllGroups.ContainsKey(args[0].ToLowerInvariant()))
+                return false;
+
+            var group = args[0].ToLowerInvariant();
+            var target = ResolveTarget(plr, args.Length == 2 ? args[1] : null);
+            if (target == null)
+                return false;
+
+            var removed = ClearItems(target, GiveAllGroups[group]);
+            this.Reply(plr, $"{target.Account.Nickname}: deleted {removed} items ({group})");
+            return true;
+        }
+
         private bool TryParseAmountAndTarget(Player plr, string[] args, out uint amount, out Player target)
         {
             target = null;

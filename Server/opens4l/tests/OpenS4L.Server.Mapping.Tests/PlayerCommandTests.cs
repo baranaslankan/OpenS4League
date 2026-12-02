@@ -163,6 +163,23 @@ namespace OpenS4L.Server.Mapping.Tests
         }
 
         [Fact]
+        public async Task ClearInv_category_deletesOnlyThatCategory_andKeepsTheSlotCoupon()
+        {
+            var (admin, cmd) = await SetupAsync(8125);
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(7017005u));
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(8020001u));
+            Assert.True(await cmd.Execute(admin, new[] { "giveall" }));
+
+            Assert.True(await cmd.Execute(admin, new[] { "clearinv", "card" }));
+            Assert.DoesNotContain(admin.Inventory, x => x.ItemNumber.Id == 8020001u);
+            Assert.Contains(admin.Inventory, x => x.ItemNumber.Id == 7017005u);
+
+            Assert.True(await cmd.Execute(admin, new[] { "clearinv", "all" }));
+            Assert.All(admin.Inventory, x => Assert.Equal(6000015u, x.ItemNumber.Id));
+            Assert.False(await cmd.Execute(admin, new[] { "clearinv" })); // needs a category
+        }
+
+        [Fact]
         public async Task GiveAll_gameMasterMayUseIt_userMayNot()
         {
             var gm = await LoginAsync(8123, SecurityLevel.GameMaster);
