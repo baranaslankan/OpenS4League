@@ -106,9 +106,33 @@ namespace OpenS4L.Server.Game.Services
                     .ToList();
             }
 
+            // Every effect group the client knows goes to it, used by a listing or not: items from capsules
+            // and set boxes carry groups (Force Packs 10002..29001) no listing has, and without the group the
+            // client can't find their colour.
+            var previews = ShopEffects.Values.Select(x => x.PreviewEffect).ToHashSet();
+            var nextId = ShopEffects.Keys.DefaultIfEmpty(0).Max() + 1;
+            var added = new Dictionary<int, ShopEffectGroup>();
+            foreach (var key in EffectMatches.Where(x => EffectMatchMembers.ContainsKey(x) && !previews.Contains(x))
+                         .OrderBy(x => x))
+            {
+                var members = ExpandEffects(new[] { key });
+                if (members.Length == 0)
+                    continue;
+
+                var id = nextId++;
+                added[id] = new ShopEffectGroup(id, EffectMatchNames.GetValueOrDefault(key, key.ToString()), key,
+                    members.Select((x, i) => new ShopEffect(-(id * 100 + i), x)).ToList());
+            }
+
+            if (added.Count > 0)
+                ShopEffects = ShopEffects.AddRange(added);
+
             // An old set that is also some group's fixed set is that group's, not a legacy one.
             var current = ShopEffects.Values.Select(x => EffectSetKey(x.Effects.Select(e => e.Effect)))
                 .ToImmutableHashSet();
+            EffectSetGroups = ShopEffects.Values.Where(x => x.Effects.Count > 0)
+                .GroupBy(x => EffectSetKey(x.Effects.Select(e => e.Effect)))
+                .ToImmutableDictionary(x => x.Key, x => x.Min(g => g.PreviewEffect));
             LegacyEffectSets = legacy.Where(x => x.Value != null && !current.Contains(x.Key))
                 .ToImmutableDictionary(x => x.Key, x => x.Value);
 
@@ -122,17 +146,43 @@ namespace OpenS4L.Server.Game.Services
                     string.Join(",", set.Select(x => x.PreviewEffect).Distinct().OrderBy(x => x)), set.Key);
             }
 
-            _logger.Information("Effect groups normalized: {Legacy} old effect sets moved, {Shared} shared sets",
-                LegacyEffectSets.Count, shared.Count);
+            _logger.Information(
+                "Effect groups normalized: {Added} client groups added, {Legacy} old effect sets moved, {Shared} shared sets",
+                added.Count, LegacyEffectSets.Count, shared.Count);
         }
 
-        /// <summary>The effects a stored item carries: expanded, and moved off a set the shop data had before.</summary>
-        public uint[] ItemEffects(IEnumerable<uint> effects)
+        /// <summary>Effect sets of the shop effect groups (<see cref="EffectSetKey"/>) and the group that has it.</summary>
+        public ImmutableDictionary<string, uint> EffectSetGroups { get; private set; } =
+            ImmutableDictionary<string, uint>.Empty;
+
+        /// <summary>
+        /// The effects an item carries: expanded (<see cref="ExpandEffects"/>), moved off a set the shop data
+        /// had before (<see cref="LegacyEffectSets"/>), and, for a costume whose set matches no group, its
+        /// costume effects moved to its own slot when that makes it a group's set. Costume effect ids carry the
+        /// slot (11 SS TTT LLL, e.g. 1102800001 = pants EXP+5%); the reward table sometimes gives another slot's
+        /// id of the same stat (1100800001 on pants), which the EU shop's group (12002 = 1102303008 +
+        /// 1102800001) doesn't have, so the client shows the item as no group.
+        /// </summary>
+        public uint[] ItemEffects(IEnumerable<uint> effects, ItemNumber itemNumber = default)
         {
             var expanded = ExpandEffects(effects);
-            return expanded.Length > 0 && LegacyEffectSets.TryGetValue(EffectSetKey(expanded), out var fixedEffects)
-                ? fixedEffects
-                : expanded;
+            if (expanded.Length == 0)
+                return expanded;
+
+            var key = EffectSetKey(expanded);
+            if (LegacyEffectSets.TryGetValue(key, out var fixedEffects))
+                return fixedEffects;
+
+            if (EffectSetGroups.ContainsKey(key) || itemNumber.Category != ItemCategory.Costume)
+                return expanded;
+
+            var slot = (uint)itemNumber.SubCategory;
+            var moved = expanded.Select(x => Effects != null && x / 100000000 == 11 && x / 1000000 % 100 != slot &&
+                                             Effects.ContainsKey(x - x / 1000000 % 100 * 1000000 + slot * 1000000)
+                    ? x - x / 1000000 % 100 * 1000000 + slot * 1000000
+                    : x)
+                .Distinct().ToArray();
+            return EffectSetGroups.ContainsKey(EffectSetKey(moved)) ? moved : expanded;
         }
 
         /// <summary>

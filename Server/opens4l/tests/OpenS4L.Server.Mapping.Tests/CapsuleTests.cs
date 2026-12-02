@@ -809,6 +809,41 @@ namespace OpenS4L.Server.Mapping.Tests
                 new PlayerItem(logger, _ctx.GameData, plr.Inventory, entity).Effects.ToArray());
         }
 
+        [Fact]
+        public void NormalizeShopEffects_sendsEveryClientGroup_andCostumesMoveToTheirSlotsGroup()
+        {
+            var gd = _ctx.GameData;
+            typeof(GameDataService).GetProperty(nameof(GameDataService.EffectMatches))
+                .SetValue(gd, ImmutableHashSet.Create<uint>(12002, 16002));
+            typeof(GameDataService).GetProperty(nameof(GameDataService.Effects)).SetValue(gd,
+                new uint[] { 1100800001, 1102800001, 1102303008, 1101301008, 1106301008, 1106800001 }
+                    .ToImmutableDictionary(x => x, x => new ItemEffect { Id = x }));
+            gd.EffectMatchMembers = ImmutableDictionary<uint, uint[]>.Empty
+                .Add(12002, new uint[] { 1102303008, 1102800001 })
+                .Add(16002, new uint[] { 1106301008, 1106800001 })
+                .Add(7012001, new uint[] { 2102304001 }); // not a group the client knows
+            gd.ShopEffects = new Dictionary<int, ShopEffectGroup> { [3] = EffectGroup(3, 5, 5) }.ToImmutableDictionary();
+
+            gd.NormalizeShopEffects();
+
+            // capsule-only groups reach the client, with ids after the shop's
+            var added = gd.ShopEffects.Values.Where(x => x.Id > 3).OrderBy(x => x.PreviewEffect).ToList();
+            Assert.Equal(new uint[] { 12002, 16002 }, added.Select(x => x.PreviewEffect));
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, added[0].Effects.Select(x => x.Effect));
+
+            // pants (sub 2) with the hair slot's EXP+5%: moved to the pants id, now group 12002
+            var pants = new ItemNumber(1, 2, 1031);
+            Assert.Equal(new uint[] { 1102800001, 1102303008 }, gd.ItemEffects(new uint[] { 1100800001, 1102303008 }, pants));
+            // accessory (sub 6) with the shirt slot's stat: 16002
+            Assert.Equal(new uint[] { 1106800001, 1106301008 },
+                gd.ItemEffects(new uint[] { 1100800001, 1101301008 }, new ItemNumber(1, 6, 17)));
+            // a group already: unchanged; no group after the move: unchanged; not a costume: unchanged
+            Assert.Equal(new uint[] { 1102303008, 1102800001 }, gd.ItemEffects(new uint[] { 12002 }, pants));
+            Assert.Equal(new uint[] { 1100800001 }, gd.ItemEffects(new uint[] { 1100800001 }, pants));
+            Assert.Equal(new uint[] { 1100800001, 1102303008 },
+                gd.ItemEffects(new uint[] { 1100800001, 1102303008 }, new ItemNumber(2000096u)));
+        }
+
         private static CardSeason TwoCardSeason() => new CardSeason
         {
             Number = 2,
