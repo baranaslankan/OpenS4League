@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Logging;
 using OpenS4L.Network;
+using OpenS4L.Network.Data.Game;
 using OpenS4L.Network.Message.Game;
 using OpenS4L.Server.Game.Services;
 using ProudNet;
@@ -11,7 +12,8 @@ namespace OpenS4L.Server.Game.Handlers
 {
     internal class InventoryHandler
         : IHandle<ItemUseItemReqMessage>, IHandle<ItemRepairItemReqMessage>, IHandle<ItemRefundItemReqMessage>,
-          IHandle<ItemDiscardItemReqMessage>, IHandle<ItemUseCapsuleReqMessage>
+          IHandle<ItemDiscardItemReqMessage>, IHandle<ItemUseCapsuleReqMessage>,
+          IHandle<ItemUseEsperChipReqMessage>, IHandle<CardGambleReqMessage>
     {
         private readonly ILogger _logger;
         private readonly GameDataService _gameDataService;
@@ -49,6 +51,52 @@ namespace OpenS4L.Server.Game.Handlers
                     : r.ItemNumber.ToString())));
             session.Send(new ItemUseCapsuleAckMessage(rewards, CapsuleOpener.ResultSuccess));
             return true;
+        }
+
+        [Inline]
+        public Task<bool> OnHandle(MessageContext context, CardGambleReqMessage message)
+        {
+            var session = context.GetSession<Session>();
+            var plr = session.Player;
+            if (plr == null)
+                return Task.FromResult(true);
+
+            var reward = CardSystem.Gamble(plr, _gameDataService.CardSeason);
+            if (reward == null)
+            {
+                _logger.Warning("Card gamble refused (season {Season})", _gameDataService.CardSeason?.Number);
+                session.Send(new CardGambleAckMessage { Unk1 = CardSystem.ResultFailed, ShopItem = new ShopItemDto() });
+                return Task.FromResult(true);
+            }
+
+            _logger.Information("Card set traded for {Reward}", reward.ItemNumber);
+            session.Send(new CardGambleAckMessage { Unk1 = CardSystem.ResultSuccess, ShopItem = reward });
+            return Task.FromResult(true);
+        }
+
+        [Inline]
+        public Task<bool> OnHandle(MessageContext context, ItemUseEsperChipReqMessage message)
+        {
+            var session = context.GetSession<Session>();
+            var plr = session.Player;
+            if (plr == null)
+                return Task.FromResult(true);
+
+            var target = plr.Inventory[message.TargetItemId];
+            var chip = plr.Inventory[message.ChipItemId];
+            var chipNumber = chip?.ItemNumber;
+            var effect = EsperChip.Insert(plr, target, chip, _gameDataService, Random.Shared);
+            if (effect == null)
+            {
+                _logger.Warning("Esper chip refused Chip={Chip} Target={Target}", chipNumber, target?.ItemNumber);
+                session.Send(new ItemUseEsperChipItemAckMessage(ItemUseEsperChipItemAckMessage.ResultFailed));
+                return Task.FromResult(true);
+            }
+
+            _logger.Information("Esper chip {Chip} put {Effect} into {Target}", chipNumber, effect, target.ItemNumber);
+            session.Send(new ItemUseEsperChipItemAckMessage(ItemUseEsperChipItemAckMessage.ResultSuccess,
+                target.Id, effect.Value));
+            return Task.FromResult(true);
         }
 
         [Inline]

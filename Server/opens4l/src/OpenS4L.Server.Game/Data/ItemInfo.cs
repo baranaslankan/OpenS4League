@@ -10,6 +10,14 @@ namespace OpenS4L.Server.Game.Data
 
         public string Image { get; set; }
 
+        /// <summary>
+        /// For an esper chip, what it fits (item.x7 &lt;esperchip apply_category apply_sub_category
+        /// weapon_type&gt;): category 1 costume / 2 weapon; 0 = not a chip.
+        /// </summary>
+        public int EsperChipCategory { get; set; }
+        public int EsperChipSubCategory { get; set; }
+        public int EsperChipWeaponType { get; set; }
+
         public override string ToString()
         {
             return Name + " - " + ItemNumber;

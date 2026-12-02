@@ -175,6 +175,10 @@ namespace OpenS4L
         Training = 13,
         Random = 14,
         Warfare = 15,
+        // Battle Training Center "beginner camp": one human against the client's own AI bots
+        // (map.x7 maps 242 and 241). The client spawns and drives the bots itself.
+        BeginnerCampDeathmatch = 16,
+        BeginnerCampTouchdown = 17,
         Arena = 20
     }
 
@@ -262,7 +266,11 @@ namespace OpenS4L
         OneTimeUse = 4,
         Boost = 5,
         Coupon = 6,
-        EsperChip = 7
+        EsperChip = 7,
+
+        // item.x7 keys 8xxxxxx (cards, e.g. "Season 2 card") and 9xxxxxx (gems)
+        Card = 8,
+        Gem = 9
     }
 
     public enum ItemLicense : byte

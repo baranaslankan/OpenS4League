@@ -922,14 +922,29 @@ namespace OpenS4L.Network.Message.Game
     [BlubContract]
     public class ItemUseEsperChipItemAckMessage : IGameMessage
     {
+        // Client: GameServerClient handler 00ef0c20 -> FUN_00d34b20. Result 0/1/2 show error strings
+        // 0x1af/0x1b0/0x1b1; 3 is success: the client keeps ItemId and Effect and plays the chip animation.
+        public const int ResultFailed = 0;
+        public const int ResultSuccess = 3;
+
         [BlubMember(0)]
-        public int Unk1 { get; set; }
+        public int Result { get; set; }
 
         [BlubMember(1)]
-        public long Unk2 { get; set; }
+        public long ItemId { get; set; }
 
         [BlubMember(2)]
-        public int Unk3 { get; set; }
+        public int Effect { get; set; }
+
+        public ItemUseEsperChipItemAckMessage()
+        { }
+
+        public ItemUseEsperChipItemAckMessage(int result, ulong itemId = 0, uint effect = 0)
+        {
+            Result = result;
+            ItemId = (long)itemId;
+            Effect = unchecked((int)effect);
+        }
     }
 
     [BlubContract]

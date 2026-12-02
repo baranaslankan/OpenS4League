@@ -229,6 +229,9 @@ namespace OpenS4L.Server.Game
             return Remove(item);
         }
 
+        /// <summary>Sends the item's current state (effects, stack, durability) to the client</summary>
+        internal void SendItemUpdate(PlayerItem item) => SendStackUpdate(item);
+
         private void SendStackUpdate(PlayerItem item)
         {
             Player.Session.Send(new ItemUpdateInventoryAckMessage(InventoryAction.Update, _mapper.ToItemDto(item)));

@@ -125,6 +125,46 @@ namespace OpenS4L.Server.Game.Services
             EffectMatches = groups.Keys.ToImmutableHashSet();
             EffectMatchNames = groups;
             _logger.Information("Loaded {Count} effect groups", EffectMatches.Count);
+            LoadEffectMatchMembers();
+        }
+
+        private void LoadEffectMatchMembers()
+        {
+            var path = Path.Combine(_resourcePath, "server", "eu2019", "_eu_new_shop_effect.xml");
+            if (!File.Exists(path))
+            {
+                _logger.Warning("No {Path}: items with effect groups (e.g. set box Force Packs) lose them", path);
+                return;
+            }
+
+            try
+            {
+                EffectMatchMembers = ReadEffectMatchMembers(XDocument.Load(path));
+                _logger.Information("Loaded members of {Count} effect groups", EffectMatchMembers.Count);
+            }
+            catch (Exception ex) when (ex is System.Xml.XmlException || ex is IOException)
+            {
+                _logger.Warning(ex, "Effect groups at {Path} unusable", path);
+            }
+        }
+
+        /// <summary>Reads <c>&lt;effect_match key="12002"&gt;&lt;effects effect_id="1102303008"/&gt;…</c>.</summary>
+        internal static ImmutableDictionary<uint, uint[]> ReadEffectMatchMembers(XDocument doc)
+        {
+            var result = new Dictionary<uint, uint[]>();
+            foreach (var m in doc.Root?.Elements("effect_match") ?? Enumerable.Empty<XElement>())
+            {
+                if (!uint.TryParse((string)m.Attribute("key"), out var key) || key == 0)
+                    continue;
+                var members = m.Elements("effects")
+                    .Select(e => uint.TryParse((string)e.Attribute("effect_id"), out var v) ? v : 0)
+                    .Where(v => v != 0)
+                    .ToArray();
+                if (members.Length > 0)
+                    result[key] = members;
+            }
+
+            return result.ToImmutableDictionary();
         }
 
         public void LoadEffects()
@@ -216,6 +256,12 @@ namespace OpenS4L.Server.Game.Services
                     item.ItemNumber = id;
                     item.Gender = ParseGender(itemDto.@base.sex);
                     item.Image = itemDto.graphic.icon_image;
+                    if (itemDto.esperchip != null)
+                    {
+                        item.EsperChipCategory = itemDto.esperchip.apply_category;
+                        item.EsperChipSubCategory = itemDto.esperchip.apply_sub_category;
+                        item.EsperChipWeaponType = itemDto.esperchip.weapon_type;
+                    }
 
                     var name = stringTable.@string.FirstOrDefault(s =>
                         s.key.Equals(itemDto.@base.name_key, StringComparison.InvariantCultureIgnoreCase)
@@ -430,7 +476,8 @@ namespace OpenS4L.Server.Game.Services
                         float.Parse(values.GAMETEMPO_actor_default_hp_max, CultureInfo.InvariantCulture);
                     gameTempo.ActorDefaultMPMax =
                         float.Parse(values.GAMETEMPO_actor_default_mp_max, CultureInfo.InvariantCulture);
-                    gameTempo.ActorDefaultMoveSpeed = values.GAMETEMPO_fastrun_required_mp;
+                    gameTempo.ActorDefaultMoveSpeed =
+                        float.Parse(values.GAMETEMPO_actor_default_move_speed, CultureInfo.InvariantCulture);
 
                     yield return gameTempo;
                 }
@@ -465,6 +512,27 @@ namespace OpenS4L.Server.Game.Services
         /// its stats mapped to effect ids preferring the ones the official EU shop
         /// (<c>server/eu2019</c>) gave the item.
         /// </summary>
+        public void LoadCardSystem()
+        {
+            var path = Path.Combine(_resourcePath, "xml", "_eu_card_system_info.x7");
+            if (!File.Exists(path))
+            {
+                _logger.Warning("No card system at {Path}", path);
+                return;
+            }
+
+            try
+            {
+                CardSeason = CardSystem.Parse(XDocument.Load(path));
+                _logger.Information("Card season {Season}: {Cards} cards, reward {Reward}", CardSeason?.Number,
+                    CardSeason?.Cards.Count, CardSeason?.Reward?.ItemNumber);
+            }
+            catch (Exception ex) when (ex is System.Xml.XmlException || ex is IOException)
+            {
+                _logger.Warning(ex, "Card system at {Path} unusable", path);
+            }
+        }
+
         public void LoadCapsules()
         {
             _logger.Information("Loading capsules...");
@@ -503,6 +571,7 @@ namespace OpenS4L.Server.Game.Services
                 foreach (var capsule in CapsuleDataParser.ParseRewardTable(XDocument.Load(tablePath)))
                 {
                     var tooltip = tooltips.GetValueOrDefault(capsule.ItemNumber);
+                    corrected += CapsuleDataParser.MatchTooltipContents(capsule, tooltip);
                     corrected += CapsuleDataParser.ApplyTooltip(capsule, tooltip);
                     slotsAdded += CapsuleDataParser.AddMissingSlots(capsule, tooltip);
                     capsules[capsule.ItemNumber] = capsule;

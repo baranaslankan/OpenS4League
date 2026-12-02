@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.IO;
 using System.Linq;
@@ -34,6 +35,77 @@ namespace OpenS4L.Server.Game.Services
 
         /// <summary>True for an effect id the client knows: a plain effect or an effect group.</summary>
         public bool IsKnownEffect(uint id) => Effects.ContainsKey(id) || EffectMatches.Contains(id);
+
+        /// <summary>
+        /// Plain effects of each effect group (the EU shop's <c>_eu_new_shop_effect.xml</c>), e.g.
+        /// 12002 = 1102303008 (Attack+12%) + 1102800001. Only these may reach the client, see
+        /// <see cref="ExpandEffects"/>.
+        /// </summary>
+        public ImmutableDictionary<uint, uint[]> EffectMatchMembers { get; internal set; } =
+            ImmutableDictionary<uint, uint[]>.Empty;
+
+        /// <summary>
+        /// The effects an item really carries: effect groups replaced by their plain effects, and ids
+        /// the client cannot index dropped (see <see cref="IsClientSafeEffect"/>). Items keep group
+        /// ids (ItemBag rewards say Effects="12002"), but the original server sent the members: the
+        /// client recognises the group from them (its own copy of the shop effects), while a group id
+        /// itself crashes it on entering a room.
+        /// </summary>
+        public uint[] ExpandEffects(IEnumerable<uint> effects)
+        {
+            if (effects == null)
+                return Array.Empty<uint>();
+
+            var result = new List<uint>();
+            foreach (var effect in effects)
+            {
+                if (EffectMatchMembers.TryGetValue(effect, out var members) && members.Length > 0)
+                    result.AddRange(members.Where(IsClientSafeEffect));
+                else if (IsClientSafeEffect(effect))
+                    result.Add(effect);
+            }
+
+            return result.Distinct().ToArray();
+        }
+
+        /// <summary>
+        /// Whether the S8 client can apply an item effect id without corrupting its memory. In a room
+        /// it sorts every equipped item's effects into per-type lists (FUN_00b76f40): the type is
+        /// (id / 1000) % 1000, FUN_00b77130 picks the list array (type &lt; 1: one list, 2..364: 65 lists,
+        /// 366..614: 15 lists, otherwise the effect is skipped) and FUN_0106a9f0 the index (type - 300
+        /// up to 360, type - 600 for 362..614, -1 otherwise). An index outside its array is not checked:
+        /// a group id such as 12002 (type 12, index -288) writes a vector entry before the array and the
+        /// client later dies in std::vector::push_back (0x005319CC).
+        /// </summary>
+        public static bool IsClientSafeEffect(uint effect)
+        {
+            var type = (int)(effect / 1000 % 1000);
+            if (type < 1)
+                return true; // the single list at index 0
+
+            int arrayLength;
+            if (type >= 2 && type <= 0x16c)
+                arrayLength = 0x41;
+            else if (type >= 0x16e && type <= 0x266)
+                arrayLength = 0xf;
+            else
+                return true; // no list: the client skips the effect
+
+            int index;
+            if (type >= 2 && type <= 0x168)
+                index = type - 300;
+            else if (type >= 0x16a && type <= 0x266)
+                index = type - 600;
+            else if (type >= 800 && type <= 0x32a)
+                index = type - 800;
+            else
+                index = -1;
+
+            return index >= 0 && index < arrayLength;
+        }
+        /// <summary>The running card season, null when the client data has none.</summary>
+        public CardSeason CardSeason { get; internal set; }
+
         public ImmutableDictionary<ItemNumber, ItemInfo> Items { get; private set; }
         public ImmutableArray<DefaultItem> DefaultItems { get; private set; }
         public ImmutableDictionary<string, GameTempo> GameTempos { get; private set; }
@@ -123,6 +195,7 @@ namespace OpenS4L.Server.Game.Services
             LoadGameTempos();
             LoadEquipLimits();
             LoadCapsules();
+            LoadCardSystem();
             LoadRandomShop();
             await LoadShop();
             await LoadLevelRewards();

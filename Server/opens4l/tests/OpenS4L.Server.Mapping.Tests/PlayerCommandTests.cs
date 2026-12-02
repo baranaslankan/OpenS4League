@@ -9,6 +9,7 @@ using OpenS4L.Database.Auth;
 using OpenS4L.Database.Game;
 using OpenS4L.Network.Message.Game;
 using OpenS4L.Server.Game;
+using OpenS4L.Server.Game.Commands;
 using OpenS4L.Server.Game.Handlers;
 using OpenS4L.Server.Game.Services;
 using ProudNet;
@@ -117,6 +118,60 @@ namespace OpenS4L.Server.Mapping.Tests
             var before = admin.Inventory.Count();
             Assert.True(await cmd.Execute(admin, new[] { "item", "123" }));
             Assert.Equal(before, admin.Inventory.Count());
+        }
+
+        [Fact]
+        public async Task GiveAll_givesOneOfEveryListedShopItem_onlyOnce()
+        {
+            var (admin, cmd) = await SetupAsync(8120);
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(7017005u));
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(8020001u));
+            var expected = PlayerCommands.GiveAllItems(admin, _ctx.GameData, null).Select(x => x.ItemNumber).ToList();
+            Assert.Contains(new ItemNumber(7017005u), expected);
+
+            Assert.True(await cmd.Execute(admin, new[] { "giveall" }));
+
+            Assert.All(expected, n => Assert.Contains(admin.Inventory, x => x.ItemNumber == n));
+            Assert.Empty(PlayerCommands.GiveAllItems(admin, _ctx.GameData, null));
+            var count = admin.Inventory.Count;
+            Assert.True(await cmd.Execute(admin, new[] { "giveall" }));
+            Assert.Equal(count, admin.Inventory.Count);
+        }
+
+        [Fact]
+        public async Task GiveAll_category_givesOnlyThatCategory()
+        {
+            var (admin, cmd) = await SetupAsync(8121);
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(7017005u));
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(8020001u));
+
+            Assert.True(await cmd.Execute(admin, new[] { "giveall", "card" }));
+
+            Assert.Contains(admin.Inventory, x => x.ItemNumber.Id == 8020001u);
+            Assert.DoesNotContain(admin.Inventory, x => x.ItemNumber.Id == 7017005u);
+        }
+
+        [Fact]
+        public async Task GiveAll_skipsHiddenListings()
+        {
+            var (admin, _) = await SetupAsync(8122);
+            GameFixtures.SeedShopItem(_ctx.GameData, new ItemNumber(7017006u));
+            foreach (var info in _ctx.GameData.ShopItems[new ItemNumber(7017006u)].ItemInfos)
+                info.IsEnabled = false;
+
+            Assert.DoesNotContain(PlayerCommands.GiveAllItems(admin, _ctx.GameData, null), x => x.ItemNumber.Id == 7017006u);
+        }
+
+        [Fact]
+        public async Task GiveAll_gameMasterMayUseIt_userMayNot()
+        {
+            var gm = await LoginAsync(8123, SecurityLevel.GameMaster);
+            var user = await LoginAsync(8124, SecurityLevel.User);
+            var cmd = _ctx.Get<CommandService>();
+            await cmd.StartAsync(System.Threading.CancellationToken.None);
+
+            Assert.True(await cmd.Execute(gm, new[] { "giveall", "card" }));
+            Assert.False(await cmd.Execute(user, new[] { "giveall", "card" }));
         }
 
         [Fact]
